@@ -25,4 +25,3 @@ export function safe(value: unknown, seen = new Set<object>()): unknown {
     return Object.fromEntries(Object.entries(v).filter(([k]) => !/^(env|environment|headers|authorization|reasoning|system|native)$/i.test(k)).map(([k,x]) => [k, safe(x, seen)]));
   } finally { seen.delete(value); }
 }
-export function textValue(value: unknown): string { return typeof value === "string" ? value : JSON.stringify(safe(value)) ?? "[unavailable]"; }

@@ -40,9 +40,8 @@ export class Journal {
       const path = join(project.dir, name);
       if (matches.length === 0) {
         if (!create) throw Error("record missing");
-        const entryWithGit = { ...entry, fields: { ...entry.fields, ...await project.gitInfo() } };
         const f = await open(path, "wx", 0o600);
-        try { await f.writeFile(Buffer.concat([Buffer.from(header(record)), frame(entryWithGit)])); await f.sync(); } finally { await f.close(); }
+        try { await f.writeFile(Buffer.concat([Buffer.from(header(record)), frame(entry)])); await f.sync(); } finally { await f.close(); }
         return true;
       }
       const stat = await lstat(path);

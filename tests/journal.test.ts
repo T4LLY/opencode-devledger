@@ -5,8 +5,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
 import { Journal } from "../src/storage/journal.js";
-import { rawBlock } from "../src/storage/markdown.js";
-import { recordName, type Entry } from "../src/schema/record.js";
+import { rawBlock, frame } from "../src/storage/markdown.js";
+import { recordName, type Entry, type Category } from "../src/schema/record.js";
 const r={session:"s",message:"m",created:Date.UTC(2026,10,27)};
 const text="日本語\r\n# Result\n  ~~~~~\r\n```\n末尾";
 const entry: Entry={id:"evt_1",section:"Prompt",fields:{Source:"test"},texts:[text]};
@@ -37,4 +37,17 @@ test("Git ignores journal and tracked journal blocks subsequent writes",async t=
   await assert.rejects(j.write(r,append("evt_2")),/tracked journal/);
   const other=join(root,".journal",".gitignore");await writeFile(other,"!*.md\n");
   await assert.rejects(j.write({...r,message:"other"},entry,true));
+});
+
+// An actual schema-1 frame with a category that is no longer generated must
+// still be accepted by the persistence reader without migrating its bytes.
+test("legacy detailed record is preserved when a new conversation is appended",async t=>{
+  const root=await mkdtemp(join(tmpdir(),"devledger-legacy-")); t.after(()=>rm(root,{recursive:true,force:true}));
+  const j=new Journal(root), path=join(root,".journal",recordName(r));
+  await j.write(r,entry,true);
+  await appendFile(path,frame({id:"legacy-tool",section:"Timeline",category:"Shell" as Category,fields:{Source:"old-version"},texts:["LEGACY_DETAIL\r\n"]}));
+  const before=await readFile(path);assert.deepEqual(await j.lookup(r.session,r.message),r);
+  await j.write(r,append("NEW_CONVERSATION"));
+  const after=await readFile(path);assert.deepEqual(after.subarray(0,before.length),before);
+  assert.match(after.toString(),/LEGACY_DETAIL/);assert.match(after.toString(),/NEW_CONVERSATION/);
 });

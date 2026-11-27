@@ -1,7 +1,7 @@
 import { lstat, mkdir, open, realpath, readFile } from "node:fs/promises";
 import { join, isAbsolute, relative, sep } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { git, gitAncestor, gitInfo, hasCode } from "./git.js";
+import { git, gitAncestor, hasCode } from "./git.js";
 export { hasCode } from "./git.js";
 function contains(root: string, directory: string): boolean {
   const rel = relative(root, directory);
@@ -30,7 +30,7 @@ export async function resolveJournalRoot(directory: string, advertised: string):
   return top;
 }
 
-export async function prepare(root: string): Promise<{ dir: string; verify: (name: string) => Promise<void>; gitInfo: () => Promise<Record<string, unknown>> }> {
+export async function prepare(root: string): Promise<{ dir: string; verify: (name: string) => Promise<void> }> {
   if (!isAbsolute(root)) throw Error("root unavailable");
   root = await realpath(root);
   const dir = join(root, ".journal");
@@ -56,5 +56,5 @@ export async function prepare(root: string): Promise<{ dir: string; verify: (nam
     if (tracked.length) throw Error("tracked journal");
     for (const path of [".journal/.gitignore", `.journal/${name}`]) await git(root, ["check-ignore", "--quiet", "--", path]);
   }
-  return { dir, verify, gitInfo: () => gitRepo ? gitInfo(root) : Promise.resolve({}) };
+  return { dir, verify };
 }

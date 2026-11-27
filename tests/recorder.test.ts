@@ -8,7 +8,7 @@ import { event } from "../src/normalizer/events.js";
 import { identityHash } from "../src/schema/record.js";
 import type { SessionInfo } from "@t4lly/opencode-version-adapter";
 
-test("steer shares only delivered inputs; late shell and child result retain origin; read and reasoning excluded",async t=>{
+test("steer shares only delivered inputs; child result retains origin; shell, read and reasoning excluded",async t=>{
   const root=await mkdtemp(join(tmpdir(),"devledger-track-")); t.after(()=>rm(root,{recursive:true,force:true}));
   const warnings:string[]=[]; const location={directory:root,projectDirectory:root,projectID:"project"};
   const inspector={get(id:string):SessionInfo{return {id,directory:root,...(id==="child"?{parentID:"s"}:{})};}};
@@ -45,6 +45,6 @@ test("steer shares only delivered inputs; late shell and child result retain ori
   assert.match(a,/原文/);assert.match(a,/改変後/);assert.match(a,/ONLY_A/);assert.doesNotMatch(b,/ONLY_A/);
   assert.match(a,/SHARED/);assert.match(b,/SHARED/);assert.match(a,/# Result/);
   assert.match(a,/CHILD_OUTPUT/);assert.match(a,/LATE_CHILD/);assert.doesNotMatch(b,/CHILD_OUTPUT|LATE_CHILD/);
-  assert.match(a,/OLD_SHELL_OUTPUT/);assert.doesNotMatch(c,/OLD_SHELL_OUTPUT|LATE_CHILD/);
+  assert.doesNotMatch(a,/OLD_SHELL_OUTPUT|old command/);assert.doesNotMatch(c,/OLD_SHELL_OUTPUT|LATE_CHILD/);
   assert.equal(warnings.filter(w=>w==="journal-write-failed").length,0);
 });

@@ -10,7 +10,7 @@ export const recordName = (r: RecordIdentity) => `${localDate(r.created)}-${iden
 export const key = (...parts: string[]) => JSON.stringify(parts);
 export type Fields = Record<string, unknown>;
 export type Section = "Prompt" | "Timeline" | "Result" | "Statistics";
-export type Category = "Assistant" | "Tool" | "Shell" | "File Read" | "File Modified" | "Skill" | "Subagent" | "Error" | "Retry" | "Compaction" | "Execution" | "Input" | "Step" | "Model" | "Permission" | "Question" | "Git" | "MCP" | "Search";
+export type Category = "Assistant" | "Subagent" | "Question" | "Input" | "Step" | "Execution";
 export interface Entry {
   id: string; section: Section; category?: Category; fields: Fields; texts?: readonly string[];
 }

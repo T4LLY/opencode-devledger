@@ -10,7 +10,7 @@ import type { SessionInfo } from "@t4lly/opencode-version-adapter";
 
 // Shapes from the 2.4.2 live probe; all IDs and text below are synthetic.
 // The probe does not contain an accepted prompt, so the initial delivery is a fixture.
-test("global bus location filter, unexecuted call error, usage and terminal order", async t => {
+test("global bus location filter, tool failure excluded, usage and terminal order", async t => {
   const root = await mkdtemp(join(tmpdir(), "devledger-live-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   const a = join(root, "a"), b = join(root, "b");
@@ -25,8 +25,7 @@ test("global bus location filter, unexecuted call error, usage and terminal orde
     const seq=++n;
     const e=event({id:`event-${seq}`,created:Date.now(),type,
       ...(loc===null?{}:{location:{directory:loc},durable:{aggregateID:"s",seq,version:1}}), data:{sessionID:"s",...data}});
-    assert.ok(e);
-    await first.host(e); await other.host(e);
+    if (e) { await first.host(e); await other.host(e); }
   };
   await send("session.inbox.enqueued",{inboxID:"p",item:{type:"user",payload:{text:"fixture"},delivery:"steer"}});
   await send("session.inbox.delivered",{inboxID:"p"});
@@ -44,8 +43,7 @@ test("global bus location filter, unexecuted call error, usage and terminal orde
   assert.deepEqual(await readdir(b),[]);
   const dir=join(a,".journal"), [file]=(await readdir(dir)).filter(x=>x.endsWith(".md"));
   const text=await readFile(join(dir,file),"utf8");
-  assert.match(text,/NOT_EXECUTED/); assert.match(text,/"failure before execution"/);
-  assert.doesNotMatch(text,/UNKNOWN_ORIGIN/);
+  assert.doesNotMatch(text,/NOT_EXECUTED|UNKNOWN_ORIGIN/);
   assert.match(text,/session total \(not additive\)/); assert.match(text,/"input":40/);
   assert.match(text,/# Result[\s\S]*FINAL_TEXT/);
   assert.equal(warnings.filter(x=>x.includes("write-failed")).length,0);

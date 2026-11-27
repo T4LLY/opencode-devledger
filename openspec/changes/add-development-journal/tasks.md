@@ -1,28 +1,24 @@
 # Tasks
 
-実装承認後に着手する。全チェックは未完了。各作業の受け入れ条件を満たす前に完了扱いしない。API制約によって必須要件が満たせない場合は、独断で削減せずユーザーと仕様を再調整する。
+会話中心への改訂後の受け入れ条件。過去の詳細観測機能は提供対象外とする。受け入れ検証が完了するまではチェックを未完了とし、承認前にarchiveしない。
 
-## 1. 基盤と対象APIの検証
+## 1. 記録範囲とOVA接続
 
-- [ ] 1.1 単一TypeScript/npmパッケージを構成する。OVA 0.5.1を調査基準として公開契約とOpenCode 2.4.2の固定型定義・サーバー実装を照合し、`createOpenCodeServerPlugin` を使用する。V1互換を前提にしない。verify: 型チェック、OVA公開パッケージルート以外のOpenCode接続を禁止する依存・import境界チェック。
-- [ ] 1.2 対象Windows環境で受付・配送・Step・Text・Execution・Tool・Shell・Permission・Question・Compaction・Skill・VCS・Retry・Subagentの観測経路を確認し、取得項目・制約・イベント順を表にまとめる。verify: 実際のOVA経由のイベント観測と固定ソース参照。
-- [ ] 1.3 OVA既存契約で不足する必須観測値を列挙し、必要な場合はOVA側の独立したOpenSpec変更を作成・承認・実装・検証する。既存消費者との互換性、2.4.2実ローダー、観測値とAbortSignal・終了順序を検証し、DevLedgerが利用するOVAバージョンを固定する。OVA側の変更が必要なら該当要件の実装完了前の依存タスクとする。
-- [ ] 1.4 Windows上のプロセス間排他・異常終了後のロック処理、停止中は再取得しない観測範囲の明示、Shell出力の寿命を検証する。verify: 競合・強制終了・再開試験。実現不能事項は仕様変更の相談対象とする。
+- [ ] 1.1 OVA公開契約の4 Capabilityのみで接続し、不要なTool Catalog/VCS Diff、一般Tool、Shell、Git差分等の詳細記録処理を削除する。OVA本体・ローカル依存指定を変更しない。verify: import境界、型チェック、Build、除外対象イベントの回帰試験。
+- [ ] 1.2 対象会話を原文で保存する。ユーザー入力、公開文章、質問と回答、Subagentの依頼・応答・背景通知を確認し、内部推論・非会話の結果が混入しないことを検証する。verify: event-capture、subagent-tracking。
+- [ ] 1.3 モデル・使用量・状態は付帯情報に限定する。Step使用量とSession累積値を区別する。正常なStep停止での回答候補を後続入力から分離し、Executionの状態と混同しない。verify: prompt-tracking、会話中心の回帰試験。
 
-## 2. 記録機能の実装
+## 2. 関連付け・永続化
 
-- [ ] 2.1 OVA公開契約を使用するCollectorとopaqueイベントを検証するNormalizerを実装する。公開文章、ツール、Shell、MCP、ファイル、検索、Skill、質問、権限、モデル、使用量、エラー、再試行、検証、Git、Compactionの取得可能な項目を扱い、内部推論・独立した認証/環境情報・File Read本文を除外する。verify: event-captureの全シナリオ。
-- [ ] 2.2 Prompt/Session/Step/Call/Subagentの追跡を実装する。steer/queue、共有実行、再開・再試行・分岐、Synthetic通知、最終回答候補、背景Jobを区別する。verify: prompt-tracking、subagent-trackingの全シナリオ。
-- [ ] 2.3 Markdownのスキーマ、ID生成、原文ブロック、追記、状態更新を実装する。verify: Markdown構造、16桁ID衝突、日本語、CRLF/LF、末尾改行、長いコードフェンス、後続Timelineのテスト。
-- [ ] 2.4 プロジェクトルートの分離、ローカル `.gitignore`、排他的生成、キュー、プロセス間排他、重複排除、復旧、終了Flush、警告を実装する。verify: record-persistence、project-isolationの全シナリオ。
-- [ ] 2.5 OVA経由のHook・イベントの観測値を変更せず、追加LLMリクエスト、外部送信、記録ツール、システムプロンプト注入を行わないことを確認する。verify: 通常処理の比較、依存関係と呼出箇所レビュー。
+- [ ] 2.1 既存のPrompt/Session/Step/Call/Subagent追跡、共有実行、分岐、再開、Synthetic通知を維持する。Subagentの同一会話をHook/Hostの両経路から重複保存しない。verify: prompt-tracking、subagent-tracking。
+- [ ] 2.2 schema 1のMarkdown、原文フェンス、バイト長、ID、既存記録互換性を維持する。過去の詳細ログを移動・変換・自動削除しない。verify: markdown-journal、record-persistence。
+- [ ] 2.3 Git/非Gitの保存先、Worktree、サーバーモードのプロジェクト境界、Git除外を維持する。Gitは保存先解決と除外検証に限定する。verify: project-isolation。
+- [ ] 2.4 並列書き込み、重複排除、不完全末尾の復旧、書き込み失敗時の非干渉、終了Flushを維持する。停止中の未観測データを再構築しない。verify: record-persistence。
 
-## 3. 互換性・受け入れ検証と提供準備
+## 3. 受け入れ検証
 
-- [ ] 3.1 OpenCode 2.4.2、固定したOVA依存バージョン、Windows 11、Node.js 24.20.0、PowerShell 7と既存Shellラッパーで、通常・並行セッション、複数プロセス、steer/queue、Subagent、バックグラウンド処理、再試行、Compaction、中断、クラッシュ、再開を実機検証する。
-- [ ] 3.2 ツール出力を変換・圧縮する他プラグインとの登録順別試験、Code Modeの内部Call、最終回答候補の判定、ShellとMCPの出力完全性、ファイル変更、停止期間の非復旧を含む観測範囲を検証する。取得不可と未検証の項目を明示する。OVAコールバックの例外隔離、必須Capability不足時のホスト継続、購読停止とFlushも実ローダーで検証する。
-- [ ] 3.3 mdq、mq、ripgrepをWindowsで試験し、Prompt、Result、複数Timeline、同名Statistics、Front Matter、共有ID、フェンス内の疑似見出しの抽出・検索結果を確認する。ディスク上の原文一致とCLI出力の正規化を分けて検証する。verify: query-compatibilityの全シナリオ。
-- [ ] 3.4 Gitと非Git、Worktree、既存ignore、追跡済みファイル、強制追加の限界、ホストVCS working diffとの関係を検証する（Snapshot直接取得は初期提供対象外）。ルート設定を変更しないことを確認する。
-- [ ] 3.5 検証済みのCLIバージョン、PowerShellコマンド、登録・停止方法、取得制約、平文保存とGit除外の限界を文書化する。独自CLIや自動検索は追加しない。
-- [ ] 3.6 型チェック・Lint・Build・Test・OpenSpec strict検証を一括実行し、いずれかが失敗しても他の検証を継続するCIとローカル検証コマンドを整備する。verify: 意図的な失敗を含む一括実行と終了ステータス確認。
-- [ ] 3.7 全Capabilityのシナリオと実装を照合し、対象環境の実機検証結果・残存制約を報告する。パッケージ内バージョンとGit tagの整合を確認する。ユーザーの承認前にarchiveしない。
+- [ ] 3.1 OpenCode 2.4.2、ローカルOVA 0.5.4、Windows 11、Node.js 24.20.0、PowerShell 7で通常・並列・追加指示・Subagent・背景処理・中断・再開を実機検証する。既存プラグインの非干渉、プロジェクト分離を確認する。
+- [ ] 3.2 大量の一般Tool入出力と履歴検索を含む実機試験で詳細ログが再記録されず、会話のみ残ることを確認する。最終回答候補の取得・子の応答分類・質問・軽量メタデータを確認する。
+- [ ] 3.3 mdq、mq、ripgrepで原文フェンス・同名セクション・共有IDを確認し、検証済みCLIのバージョン、PowerShellでの抽出例、正規化の制約を文書化する。verify: query-compatibility。
+- [ ] 3.4 型チェック・Lint・Build・Test・OpenSpec strictを一括実行する。生成済みの削除対象ソースやテストが残留しないこと、他の検証が失敗しても全段階を実行することを確認する。
+- [ ] 3.5 仕様と実装を照合し、実機検証の未達・制約を報告する。バージョンとGit tagの整合を確認する。承認後にarchiveする。

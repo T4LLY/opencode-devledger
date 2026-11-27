@@ -1,12 +1,12 @@
 ## ADDED Requirements
 
 ### Requirement: Child origin tracking
-Subagentの公開文章、委譲内容、Agent・モデル、操作、結果を取得可能な範囲で起動元のユーザー記録に関連付けなければならない（SHALL）。
+Subagentへの委譲プロンプト、公開文章、Agent・モデル、観測された応答テキストを取得可能な範囲で起動元のユーザー記録に関連付けなければならない（SHALL）。
 
 #### Scenario: Known parent call
 - **WHEN** 親CallとChild Sessionの関連が観測される
-- **THEN** 子のイベントを起動元ユーザー記録に関連付ける
-- **AND** 親子の識別子を保持する
+- **THEN** 子の会話を起動元ユーザー記録に関連付ける。一般Toolの入出力は保存しない
+- **AND** 親子の識別子を保持し、子の公開回答を親のResultと混同しない
 
 #### Scenario: Unknown origin
 - **WHEN** 親セッションだけが判明し起動元Messageが不明である
@@ -24,3 +24,16 @@ Subagentの公開文章、委譲内容、Agent・モデル、操作、結果を�
 #### Scenario: Synthetic notification
 - **WHEN** Subagent完了がSynthetic Messageとして配送される
 - **THEN** ユーザープロンプト用の新規記録を生成しない
+
+### Requirement: Subagent conversation deduplication
+同一親Session・Message・Callの同一方向・同一本文の会話を、HookとHost Eventの両経路で重複して保存してはならない（MUST NOT）。異なる観測本文は区別する。
+
+#### Scenario: Request and response observed twice
+- **WHEN** 同じSubagentの依頼または応答をHookとHost Eventで観測する
+- **THEN** 同一本文は一度だけ保存する
+- **AND** 内容が異なる場合は別の観測表現として保存する
+
+#### Scenario: Background acknowledgment
+- **WHEN** 戻り値がバックグラウンド実行中と判明する
+- **THEN** 実行中の戻り値を会話の応答として保存しない
+- **AND** 子の公開文章と実際の背景結果通知は保存する

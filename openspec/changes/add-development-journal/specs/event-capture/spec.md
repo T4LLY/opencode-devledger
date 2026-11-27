@@ -1,101 +1,62 @@
 ## ADDED Requirements
 
 ### Requirement: Passive event observation
-プラグインはOVAの公開契約を介してOpenCode 2.4.2の公開イベントおよびHookから記録対象を観測しなければならない（SHALL）。記録目的でLLM呼び出し、追加ツール登録、プロンプト変更、Subagent起動、要約、Embeddingを行ってはならない（MUST NOT）。
+記録はOVAの公開観測契約のみで行い、追加LLM呼び出し、記録用Tool登録、プロンプト変更、独自の直接API接続を行ってはならない（MUST NOT）。通常処理を妨げない。
 
 #### Scenario: Normal model execution
-- **WHEN** 通常のモデル応答とツール実行が発生する
-- **THEN** OVAを経由したイベントと観測契約のみから記録する
-- **AND** 記録に起因する追加モデルリクエストやモデル入力の追加は発生しない
+- **WHEN** OpenCodeで通常のモデル処理を実行する
+- **THEN** 追加のモデルリクエストなしに記録対象の会話を観測する
+- **AND** 元の入力と結果を変更しない
 
 ### Requirement: User and assistant text
-受理したユーザー入力と観測できた公開Assistant文章を原文で保存しなければならない（SHALL）。内部推論・システムプロンプトを収集してはならない（MUST NOT）。
+ユーザー入力とAIの公開文章を取得可能な範囲で原文保存しなければならない（SHALL）。内部推論とシステムプロンプトを独立した記録対象にしない。
 
 #### Scenario: Public and reasoning streams
-- **WHEN** 公開テキストとReasoningが交互に配信される
-- **THEN** 公開テキストのみ記録する
-- **AND** Reasoningの本文を保存しない
+- **WHEN** 公開テキストとReasoningが発生する
+- **THEN** 公開テキストだけを原文として保存する
+- **AND** Reasoningを記録しない
 
 #### Scenario: Input modified by another plugin
-- **WHEN** Prompt Hookの観測値と受付後の本文が異なる
-- **THEN** 取得できたそれぞれの本文と観測元を区別する
-- **AND** 改変前の原文が取得できなければその制約を示す
+- **WHEN** Hookで観測した入力と正式受理された入力が異なる
+- **THEN** 観測元を区別して両方の原文を保存する
+- **AND** 観測不能な改変前原文を推測しない
 
 #### Scenario: Interrupted streaming
-- **WHEN** 公開文章の途中で中断される
-- **THEN** 取得できた公開断片を未完了として記録する
+- **WHEN** 実行が中断され、観測した未確定の公開テキストがある
+- **THEN** 取得可能な断片を未完了と明示して保存する
+- **AND** 正常な最終回答と断定しない
 
-### Requirement: Tool and shell observations
-ツール名、観測できた入力・出力・Call ID・状態を記録しなければならない（SHALL）。Shellではコマンド、cwd、終了コード、終了シグナルおよび出力を取得可能な範囲で保存する。MCP、検索、Code Mode内のツールを区別し、Skillは名前を記録する。
+### Requirement: Conversation-only capture
+一般Tool・Shell・MCP・検索・ファイル操作・差分・Skill・権限・Compactionの入力、出力、操作記録を保存してはならない（MUST NOT）。Subagentと質問の関連付けに必要な観測だけを使用する。一般Toolの内容をMarkdownへ直列化しない。
 
-#### Scenario: Shell output and status
-- **WHEN** Shellが終了し終了コードと出力が取得可能である
-- **THEN** コマンド、cwd、取得できた出力、終了コードを記録する
+#### Scenario: Large output and history search
+- **WHEN** 一般Toolが大量の結果や過去の履歴を読み出す
+- **THEN** Toolの入出力を保存しない
+- **AND** AIが公開した会話本文は原文のまま保存する
 
-#### Scenario: Code Mode nested calls
-- **WHEN** Code Modeで複数の内部ツールが実行される
-- **THEN** 観測できた内部Call IDごとに操作を記録する
-- **AND** 外側のCall IDと一致すると仮定しない
+#### Scenario: File and shell activity
+- **WHEN** ファイル編集、Shell実行、またはMCP操作を観測する
+- **THEN** 操作の詳細、出力、エラー本文、差分を保存しない
+- **AND** Git/VCS差分、Tool Catalogへの追加照会も実行しない
 
-#### Scenario: Truncated output
-- **WHEN** 出力が切り詰められていることを観測できる
-- **THEN** 取得できた出力を保存し切詰めを明示する
+#### Scenario: User question and answer
+- **WHEN** 起動元と関連付けられる質問Formとその回答を観測する
+- **THEN** 質問と回答を会話として保存する
+- **AND** 独立した認証Formや権限確認は保存しない
 
-#### Scenario: MCP and search
-- **WHEN** MCPまたは検索ツールの入出力を観測する
-- **THEN** 取得可能な入出力を記録する
-- **AND** ツールの分類根拠を保持する
-- **AND** MCP分類はOVAのTool ID・namespaceとMCP一覧の一意な完全一致に基づき、取得不能・曖昧時は推測しない
+### Requirement: Lightweight conversation metadata
+会話に対応する日時、識別子、モデル・Agent、使用量、経過時間、配送・終了状態は観測できた範囲で保持しなければならない（SHALL）。一般Toolの操作監査や検証成功判定は提供しない。
 
-### Requirement: File and version control observations
-ファイル読み込みはパス・範囲・成否のみを保存しなければならない（SHALL）。作成・変更・削除・移動は取得できたパス、差分、行数を記録する。Gitのブランチ・コミットも取得可能なら記録する。
-
-#### Scenario: File read
-- **WHEN** File Readの結果にソース全文が含まれる
-- **THEN** パス・範囲・成否のみを記録する
-- **AND** 汎用ツール結果としても本文を重複保存しない
-
-#### Scenario: File modifications
-- **WHEN** ToolまたはSnapshotから変更情報を取得する
-- **THEN** 観測できた変更と差分を保持する
-- **AND** 変更主体や行数が不明なら断定しない
-
-#### Scenario: Host working diff
-- **WHEN** 対象ルートの変更StepについてOVAからworking diffを取得できる
-- **THEN** 対応するファイルの差分と行数を観測値として保持する
-- **AND** Session/Snapshot固有差分とはみなさず、利用不能時は既存Git・Tool観測を保持する
-
-#### Scenario: Concurrent unrelated edits
-- **WHEN** 並列作業によりGit差分に他の変更が含まれる
-- **THEN** Git差分という観測元を明示する
-- **AND** 全差分をAI自身の変更と断定しない
-
-### Requirement: Runtime metadata and verification
-モデル・Provider・Agent、時刻・期間、入力出力トークン、キャッシュ・費用、質問と応答、権限判断、エラー、再試行、Compaction、検証結果を公開APIで観測可能な範囲で記録しなければならない（SHALL）。Compaction要約は保存しない。
-
-#### Scenario: Fallback and retry
-- **WHEN** モデル解決候補の後に別モデルで実行される
-- **THEN** 候補と実際に使用されたモデルを区別する
-- **AND** 観測された再試行とエラーを残す
+#### Scenario: Step and session usage
+- **WHEN** Stepのモデルと使用量、Sessionの累積使用量を観測する
+- **THEN** StepとSession累積の観測範囲を区別する
+- **AND** 累積値をStep使用量へ加算しない
 
 #### Scenario: Missing metrics
-- **WHEN** 費用またはトークンの一部が提供されない
-- **THEN** 不明として扱い0と捏造しない
-
-#### Scenario: Verification command
-- **WHEN** テストコマンドが終了コード0で終了する
-- **THEN** 終了コードと観測できたテスト結果を記録する
-- **AND** 終了コードのみから全テスト成功と断定しない
-
-#### Scenario: Compaction and permission
-- **WHEN** Compactionまたは質問・権限決定を観測する
-- **THEN** 観測できた発生事実や決定を記録する
-- **AND** Compaction要約を保存しない
-
-### Requirement: Observation fidelity
-観測事実、AIの報告、機械的分類、取得不能を区別しなければならない（SHALL）。未観測情報を推測で確定してはならない（MUST NOT）。
+- **WHEN** モデル、使用量、経過時間が取得できない
+- **THEN** 存在しない値を推測・捏造しない
 
 #### Scenario: Assistant reports a file edit
-- **WHEN** Assistantが編集を報告するが対応する操作は観測されない
-- **THEN** 報告は公開文章として記録する
-- **AND** 観測済みファイル変更としては扱わない
+- **WHEN** AIが公開文章に操作結果や検証成功を記載する
+- **THEN** AIの原文の報告として保存する
+- **AND** 独立に観測された操作結果や検証成功を意味しない

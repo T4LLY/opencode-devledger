@@ -1,6 +1,6 @@
 {
   "name": "opencode-devledger",
-  "version": "0.1.10",
+  "version": "0.1.11",
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
@@ -21,8 +21,8 @@
   "scripts": {
     "check": "tsc -p tsconfig.json --noEmit",
     "lint": "node scripts/check-boundaries.mjs",
-    "build": "tsc -p tsconfig.build.json",
-    "test": "tsc -p tsconfig.test.json && node --test .test/tests/*.test.js",
+    "build": "node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\" && tsc -p tsconfig.build.json",
+    "test": "node -e \"require('node:fs').rmSync('.test',{recursive:true,force:true})\" && tsc -p tsconfig.test.json && node --test .test/tests/*.test.js",
     "ci": "node scripts/check-all.mjs",
     "prepack": "npm run build"
   },

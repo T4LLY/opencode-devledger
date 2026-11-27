@@ -43,7 +43,7 @@ Session、Message、Step、Call等の関連付けを使い、並列実行と配�
 
 #### Scenario: Retry of same prompt
 - **WHEN** 同一Message IDに対する再試行を観測する
-- **THEN** 既存記録に試行を区別して追記する
+- **THEN** 取得した会話を既存記録に追記し、観測されたStep・Message IDで区別する。専用の再試行ログは生成しない
 
 #### Scenario: New message in branch
 - **WHEN** 編集または分岐により新しいユーザーMessage IDを観測する
@@ -55,12 +55,12 @@ Session、Message、Step、Call等の関連付けを使い、並列実行と配�
 - **THEN** 既存記録へ追記する
 
 ### Requirement: Execution outcome and result
-正常終了、失敗、中断を観測された状態として記録しなければならない（SHALL）。公開文章の最後の正常応答を最終回答候補として区別し、識別できない場合はその旨を記録する。
+正常終了、失敗、中断を観測された状態として記録しなければならない（SHALL）。正常なStepの `finish: stop` に対応する公開文章を最終回答候補として区別し、Execution終了状態とは別に記録する。識別できない場合はその旨を記録する。
 
 #### Scenario: Normal terminal response
-- **WHEN** 正常終了と対応する最後の公開文章が観測される
-- **THEN** 原文を最終回答候補として取得可能にする
-- **AND** 意味的に最終回答であることを保証しない
+- **WHEN** 失敗していないStepの `finish: stop` と対応する公開文章が観測される
+- **THEN** 後続のStepやExecutionの終了を待たず、そのStepの起動元の記録で原文を最終回答候補として取得可能にする
+- **AND** 意味的に最終回答であることやExecutionの成功を保証しない
 
 #### Scenario: Execution fails
 - **WHEN** 失敗または中断イベントが到着する

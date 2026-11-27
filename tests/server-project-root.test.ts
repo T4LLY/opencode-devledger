@@ -29,9 +29,7 @@ for (const repository of [false, true]) {
     }
     const inspector={get:(id:string)=>({id,directory:id==="a"?a:b})};
     const warnings:string[]=[];
-    let hostDiffCalls=0;
-    const reader={working:async()=>{hostDiffCalls++; return [{file:"tracked.txt",status:"modified",patch:"WRONG_HOST_SCOPE"}];}};
-    const recorders=[a,b].map(directory=>new Recorder({directory,projectDirectory:root,projectID:"shared"},inspector,w=>warnings.push(w),undefined,reader));
+    const recorders=[a,b].map(directory=>new Recorder({directory,projectDirectory:root,projectID:"shared"},inspector,w=>warnings.push(w)));
     let n=0;
     async function send(sessionID:string, type:string, data:Record<string,unknown>, directory?:string) {
       const e=event({id:`shared-${++n}`,created:Date.now(),type,...(directory?{location:{directory}}:{}),data:{sessionID,...data}});
@@ -61,9 +59,8 @@ for (const repository of [false, true]) {
       assert.match(md,/Journal project root/);
       assert.match(md,/Session directory/);
       assert.doesNotMatch(md,new RegExp(`${other}_PROMPT|${other}_FINAL|${other}_AFTER|WRONG_DIRECTORY|WRONG_HOST_SCOPE`));
-      if(repository) assert.match(md,new RegExp(`\\+${name}_AFTER`));
+      if(repository) assert.doesNotMatch(md,new RegExp(`${name}_AFTER|tracked.txt`));
     }
-    assert.equal(hostDiffCalls,0);
     assert.equal(warnings.filter(x=>x==="journal-root-corrected").length,2);
   });
 }

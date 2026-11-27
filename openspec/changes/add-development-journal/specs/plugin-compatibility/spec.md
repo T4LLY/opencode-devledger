@@ -13,7 +13,7 @@
 - **THEN** 追加Shellラッパーや環境変数を要求しない
 
 ### Requirement: OVA compatibility boundary
-プラグインは `@t4lly/opencode-version-adapter` のパッケージルートから公開契約を利用し、`createOpenCodeServerPlugin` をサーバーエントリーポイントにしなければならない（SHALL）。ネイティブContextへのアクセス、OpenCode固有Hookの直接登録、OVA内部import、独自世代判定による接続は行ってはならない（MUST NOT）。opaqueイベントの検証・分類はDevLedgerの責務とする。記録に不要な能動Capabilityは要求しない。
+プラグインは `@t4lly/opencode-version-adapter` のパッケージルートから公開契約を利用し、`createOpenCodeServerPlugin` をサーバーエントリーポイントにしなければならない（SHALL）。ネイティブContextへのアクセス、OpenCode固有Hookの直接登録、OVA内部import、独自世代判定による接続は行ってはならない（MUST NOT）。opaqueイベントの検証・分類はDevLedgerの責務とする。必須CapabilityはserverLifecycle、sessionInspection、hostEventDelivery、executionObservationに限定し、Tool Catalog・VCS Diffや記録に不要な能動Capabilityは要求しない。
 
 #### Scenario: Public adapter integration
 - **WHEN** プラグインを2.4.2で起動する
@@ -21,7 +21,7 @@
 - **AND** OVAの内部モジュールやネイティブContextに依存しない
 
 #### Scenario: Missing observation fields
-- **WHEN** OVA 0.5.1の公開契約で必要なTool結果、エラー、Message IDその他の観測値が得られない
+- **WHEN** OVAの公開契約で必要なSubagentの会話や起動元Message IDその他の観測値が得られない
 - **THEN** 既存のopaqueイベントを含め取得可能性を検証する
 - **AND** 不足する必須機能はOVA側の独立したOpenSpec変更で契約を拡張し、検証済みの版を採用するまで該当要件を完了扱いしない
 - **AND** 直接APIへの迂回、疑似値での補完、既存要件の無断削減を行わない
