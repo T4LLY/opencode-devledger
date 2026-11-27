@@ -1,0 +1,270 @@
+import { randomUUID } from "node:crypto";
+import { realpath, readFile, lstat } from "node:fs/promises";
+import { isAbsolute, relative, sep } from "node:path";
+import type { ExecutionObservation, ObservationLocation, SessionInspector } from "@t4lly/opencode-version-adapter";
+import type { Entry, Fields, RecordIdentity, Category } from "../schema/record.js";
+import { key } from "../schema/record.js";
+import { eventFields, type HostEvent, toolCategory, toolInput, toolOutput, omitToolBody } from "../normalizer/events.js";
+import { fileRef, list, obj, pick, safe, str, textValue } from "../normalizer/values.js";
+import { Journal } from "../storage/journal.js";
+import { callKey, createSession, executionOwners, union, type Owners, type SessionState } from "./associations.js";
+
+const observed = () => new Date().toISOString();
+const hookID = () => `hook:${randomUUID()}`;
+function related(owners: Owners): Fields { return { "Related messages": owners.map(r => ({ session: r.session, message: r.message })), Attribution: owners.length > 1 ? "shared execution; not individual causality" : "observed association" }; }
+
+export class Recorder {
+  private sessions = new Map<string, SessionState>();
+  private prompts = new Map<string, string>();
+  private seen = new Set<string>();
+  private pendingHooks = new Map<string, ExecutionObservation[]>();
+  private childrenWaiting = new Map<string, HostEvent[]>();
+  private childHooksWaiting = new Map<string, ExecutionObservation[]>();
+  private journal: Journal;
+  constructor(private readonly location: ObservationLocation, private readonly inspector: SessionInspector, private readonly warn: (code: string) => void) {
+    this.journal = new Journal(location.projectDirectory);
+  }
+  private session(id: string) {
+    let s = this.sessions.get(id); if (!s) { s = createSession(); this.sessions.set(id, s); } return s;
+  }
+  private async scoped(id: string): Promise<boolean> {
+    const info = await this.inspector.get(id);
+    if (!info.directory || info.workspaceId !== this.location.workspaceID) return false;
+    const [scope, directory, root] = await Promise.all([realpath(this.location.directory), realpath(info.directory), realpath(this.location.projectDirectory)]);
+    // The binding's location is authoritative only for the matching session location.
+    if (scope !== directory) return false;
+    const rel = relative(root, scope);
+    if (rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) return false;
+    this.session(id).parent ??= info.parentID;
+    return true;
+  }
+  private async write(owners: Owners, entry: Entry) {
+    if (!owners.length) { this.warn("unresolved-attribution"); return; }
+    for (const r of owners) {
+      try { await this.journal.write(r, { ...entry, fields: { ...entry.fields, ...related(owners) } }); }
+      catch { this.warn("journal-write-failed"); }
+    }
+  }
+  private async emit(e: HostEvent, owners: Owners, category: Category, fields: Fields = {}, texts: string[] = [], section: Entry["section"] = "Timeline", suffix = "") {
+    await this.write(owners, { id: e.id + suffix, section, ...(section === "Timeline" ? { category } : {}), fields: { ...eventFields(e), ...fields }, texts });
+  }
+  private async accept(e: HostEvent, s: SessionState) {
+    const d = e.data, id = str(d.inboxID), item = obj(d.item), payload = obj(item.payload);
+    if (!id) return;
+    if (item.type === "synthetic") {
+      const metadata = obj(payload.metadata), childID = str(metadata.childID), child = childID && this.sessions.get(childID);
+      if (metadata.source === "subagent" && child && child.parent === e.session && child.childOwners?.length && !child.childAmbiguous) {
+        await this.emit(e, child.childOwners, "Subagent", { Child: childID, State: metadata.state, Agent: metadata.agent, "Notification ID": id }, typeof payload.text === "string" ? [payload.text] : []);
+      }
+      return;
+    }
+    if (item.type !== "user" || typeof payload.text !== "string") return;
+    if (!await this.scoped(e.session)) return;
+    if (s.parent && !s.fork) return; // internal child prompt, not a new user record
+    const r: RecordIdentity = { session: e.session, message: id, created: e.created };
+    const original = this.prompts.get(key(e.session,id)); this.prompts.delete(key(e.session,id));
+    const fields = { ...eventFields(e), Delivery: item.delivery, "Input source": original === undefined ? "accepted; pre-hook original unavailable" : "accepted and hook-observed", Attachments: list(payload.files).map(fileRef), Agents: list(payload.agents).map(a => pick(a,["name","mention"])), Skills: list(payload.skills).map(a => pick(a,["name","id"])), Fork: s.fork };
+    const texts = original !== undefined && original !== payload.text ? [original, payload.text] : [payload.text];
+    try {
+      await this.journal.write(r, { id: e.id, section: "Prompt", fields: { ...fields, "Text order": texts.length === 2 ? ["hook-observed", "accepted"] : ["accepted"] }, texts }, true);
+      s.accepted.set(id, r);
+    } catch { this.warn("journal-create-failed"); }
+  }
+  async host(e: HostEvent, replay = false): Promise<void> {
+    if (!replay) { if (this.seen.has(e.id)) return; this.seen.add(e.id); }
+    const d = e.data, s = this.session(e.session), type = e.type;
+    if (!replay && typeof e.durable.seq === "number") {
+      if (s.lastSequence !== undefined && e.durable.seq < s.lastSequence && /^(session\.(inbox|execution|step\.started|moved|forked|created))/.test(type)) { this.warn("out-of-order-state-event"); return; }
+      s.lastSequence = Math.max(s.lastSequence ?? -1,e.durable.seq);
+    }
+    if (type === "session.created") { s.parent = str(d.parentID); return; }
+    if (type === "session.forked") { s.fork = pick(d,["parentID","boundary"]); return; }
+    if (type === "session.moved") { s.invalidated = true; s.delivered = []; s.steps.clear(); s.calls.clear(); this.warn("session-moved-attribution-unavailable"); return; }
+    if (type === "session.inbox.enqueued") { await this.accept(e,s); return; }
+    if (s.parent && !s.childOwners && !s.fork) {
+      // Child can emit events before its parent call's progress or terminal result arrives.
+      const waiting = this.childrenWaiting.get(e.session) ?? [];
+      waiting.push(e); this.childrenWaiting.set(e.session,waiting); return;
+    }
+    if (s.invalidated) return;
+    const inbox = str(d.inboxID), message = str(d.assistantMessageID), call = str(d.id);
+    const owners = executionOwners(s);
+    const step = message ? s.steps.get(message) : undefined;
+    if (type === "session.inbox.delivered" || type === "session.inbox.cancelled" || type === "session.inbox.delivery.changed") {
+      let r = inbox ? s.accepted.get(inbox) : undefined;
+      if (!r && inbox && await this.scoped(e.session) && (!s.parent || s.fork)) {
+        r=await this.journal.lookup(e.session,inbox);
+        if(r) s.accepted.set(inbox,r);
+      }
+      if (r) {
+        if (type.endsWith("delivered")) s.delivered = union(s.delivered,[r]);
+        await this.emit(e,[r],"Input", { Delivery: d.delivery, Status: type.split(".").at(-1) });
+      }
+      return;
+    }
+    if (type === "session.execution.started") {
+      s.active = true; s.latestStep = undefined; s.executionStarted = e.created;
+      if (owners.length) await this.emit(e,owners,"Execution",{ Status: "started" });
+      return;
+    }
+    if (type === "session.step.started" && message) {
+      if (!owners.length) { if (s.accepted.size || s.parent) this.warn("step-origin-unavailable"); return; }
+      s.steps.set(message,{ owners, started: typeof d.started === "number" ? d.started : e.created, texts: new Map(), pending: new Map() }); s.latestStep = message;
+      await this.emit(e,owners,"Step",{ Message: message, ...pick(d,["agent","model","snapshot","started"]) });
+      const pending = this.pendingHooks.get(key(e.session,message)) ?? []; this.pendingHooks.delete(key(e.session,message));
+      for (const observation of pending) await this.hook(observation);
+      return;
+    }
+    if (type === "session.text.delta" && step && typeof d.delta === "string" && typeof d.ordinal === "number") {
+      step.pending.set(d.ordinal,(step.pending.get(d.ordinal) ?? "") + d.delta); return;
+    }
+    if (type === "session.text.ended" && step && typeof d.text === "string" && typeof d.ordinal === "number") {
+      step.pending.delete(d.ordinal); step.texts.set(d.ordinal,d.text);
+      await this.emit(e,step.owners,"Assistant",{ Message: message, Ordinal: d.ordinal, Completeness: "ended" },[d.text]); return;
+    }
+    if (type === "session.step.ended" || type === "session.step.failed") {
+      if (!step) return;
+      step.finish = str(d.finish); step.failed = type.endsWith("failed");
+      await this.emit(e,step.owners,"Step",{ Message: message, ...pick(d,["finish","rawFinish","cost","tokens","snapshot","files"]), Duration: e.created - step.started, Error: safe(d.error) }); return;
+    }
+    if (type.startsWith("session.execution.") && type !== "session.execution.started") {
+      const terminal = s.latestStep && s.steps.get(s.latestStep);
+      const outcome = type.split(".").at(-1);
+      const targets = union(owners,terminal ? terminal.owners : []);
+      for (const [mid, st] of s.steps) {
+        if (!st.pending.size) continue;
+        for (const [ordinal, text] of st.pending) await this.emit(e,st.owners,"Assistant",{ Message: mid, Ordinal: ordinal, Completeness: "incomplete" },[text],"Timeline",`:partial:${mid}:${ordinal}`);
+        st.pending.clear();
+      }
+      if (outcome === "succeeded") {
+        const texts = terminal && !terminal.failed && terminal.finish === "stop" ? [...terminal.texts].sort(([a],[b])=>a-b).map(([,text])=>text) : [];
+        const confirmed = texts.length && terminal ? terminal.owners : [];
+        const unavailable = targets.filter(r => !confirmed.some(c => key(c.session,c.message) === key(r.session,r.message)));
+        if (confirmed.length) await this.emit(e,confirmed,"Assistant",{ Classification: "terminal-response-candidate", Message: s.latestStep },texts,"Result",":result");
+        if (unavailable.length) await this.emit(e,unavailable,"Assistant",{ Classification: "unavailable" },[],"Result",":result-unavailable");
+      }
+      if (targets.length) await this.emit(e,targets,"Execution",{ "Execution status": outcome, Error: safe(d.error), Reason: d.reason, "Background jobs": s.background, Duration: s.executionStarted === undefined ? undefined : e.created - s.executionStarted },[],"Statistics");
+      s.lastCompleted = targets; s.delivered = []; s.active = false; s.latestStep = undefined; s.executionStarted = undefined; s.background = undefined;
+      return;
+    }
+    if (type === "session.tool.input.started" && step && call && typeof d.name === "string") {
+      s.calls.set(callKey(message!,call),{ owners: step.owners, name:d.name, message:message!, session:e.session }); return;
+    }
+    if (type.startsWith("session.tool.") && call && message) {
+      const c = s.calls.get(callKey(message,call));
+      if (!c) { if (step) this.warn("tool-identity-unavailable"); return; }
+      const category = toolCategory(c.name);
+      if (type === "session.tool.progress") {
+        if (category === "Subagent") await this.bindChild(str(obj(d.metadata).sessionID),e.session,c.owners);
+        return;
+      }
+      if (type === "session.tool.called") await this.emit(e,c.owners,category,{ Tool:c.name, Call:call, Message:message, Executed:d.executed, Input:toolInput(c.name,d.input) });
+      else if (type === "session.tool.success" || type === "session.tool.failed") {
+        if (category === "Subagent") await this.bindChild(str(obj(d.metadata).sessionID),e.session,c.owners);
+        await this.emit(e,c.owners,category,{ Tool:c.name, Call:call, Message:message, Status:type.endsWith("success") ? "success" : "error", Executed:d.executed, Error:omitToolBody(c.name) ? undefined : safe(d.error), Completeness:omitToolBody(c.name) ? "body excluded (read, skill, or opaque Code Mode wrapper)" : "host representation; completeness unknown" },toolOutput(c.name,{ content:d.content }));
+      }
+      return;
+    }
+    if (type === "permission.asked") {
+      const source=obj(d.source), mid=str(source.messageID), cid=str(source.id), rid=str(d.id);
+      const target=mid&&cid?s.calls.get(callKey(mid,cid))?.owners:undefined;
+      if(target?.length&&rid) { s.permissions.set(rid,target); await this.emit(e,target,"Permission",{ ...pick(d,["id","action","resources","save","source","message"]) }); }
+      return;
+    }
+    if (type === "permission.replied") {
+      const rid=str(d.requestID), target=rid?s.permissions.get(rid):undefined;
+      if(target?.length) await this.emit(e,target,"Permission",pick(d,["requestID","reply"]));
+      return;
+    }
+    if (type === "form.created") {
+      const form=obj(d.form), metadata=obj(form.metadata), tool=obj(metadata.tool), mid=str(tool.messageID), cid=str(tool.id), fid=str(form.id);
+      const target=mid&&cid?s.calls.get(callKey(mid,cid))?.owners:undefined;
+      // Only known question forms; never record independent credential forms.
+      if(metadata.kind==="question"&&fid&&target?.length) { s.questions.set(fid,target); await this.emit(e,target,"Question",{ ID:fid, Title:form.title, Fields:safe(form.fields) }); }
+      return;
+    }
+    if (type === "form.replied" || type === "form.cancelled") {
+      const fid=str(d.id), target=fid?s.questions.get(fid):undefined;
+      if(target?.length) await this.emit(e,target,"Question",{ ID:fid, Status:type.endsWith("replied")?"answered":"cancelled", Answer:safe(d.answer) });
+      return;
+    }
+    if (!owners.length && !step?.owners.length && type !== "session.shell.ended") return;
+    let target = step?.owners ?? owners;
+    if (type === "session.shell.started" || type === "session.shell.ended") {
+      const sh = obj(d.shell), out = obj(d.output), shellID = str(sh.id);
+      if (!shellID) { this.warn("shell-identity-unavailable"); return; }
+      if (type === "session.shell.started") { if (target.length) s.shells.set(shellID,target); }
+      else { target=s.shells.get(shellID)??[]; if(!target.length) { this.warn("shell-origin-unavailable"); return; } }
+      const texts: string[] = typeof sh.command === "string" ? [sh.command] : [];
+      let completeness = "unavailable";
+      if (typeof out.output === "string") {
+        let output = out.output;
+        completeness = out.truncated === true || (typeof out.cursor === "number" && typeof out.size === "number" && out.cursor < out.size) ? "truncated" : "observed output";
+        if (completeness === "truncated" && typeof sh.file === "string" && isAbsolute(sh.file) && typeof out.size === "number") {
+          try { const file = await lstat(sh.file); if (file.isFile() && file.size === out.size) { const bytes = await readFile(sh.file); if (bytes.length === out.size && Buffer.from(bytes.toString("utf8"), "utf8").equals(bytes)) { output = bytes.toString("utf8"); completeness = "captured shell file"; } } } catch { /* preserve available event output */ }
+        }
+        texts.push(output);
+      }
+      await this.emit(e,target,"Shell",{ ...pick(sh,["id","cwd","shell","status","exit","signal","time"]), Completeness:completeness },texts); return;
+    }
+    if (type === "session.skill.activated") await this.emit(e,target,"Skill",pick(d,["name","id"]));
+    else if (type === "session.retry.scheduled") await this.emit(e,target,"Retry",{ ...pick(d,["attempt","at","assistantMessageID"]), Error:safe(d.error) });
+    else if (type.startsWith("session.compaction.")) await this.emit(e,target,"Compaction",{ ...pick(d,["reason","inputID","model","cost","tokens"]), Error:safe(d.error) });
+    else if (type === "session.model.selected" || type === "session.agent.selected") await this.emit(e,target,"Model",pick(d,["model","agent","previous"]));
+
+  }
+  private async bindChild(id: string | undefined, parent: string, owners: Owners) {
+    if (!id || !owners.length) return;
+    let info; try { info = await this.inspector.get(id); } catch { this.warn("subagent-origin-unverified"); return; }
+    if (info.parentID !== parent || !await this.scoped(id)) { this.warn("subagent-origin-unverified"); return; }
+    const child = this.session(id); child.parent = parent;
+    const previous=child.childOwners??[];
+    if(previous.length&&union(previous,owners).length!==previous.length) child.childAmbiguous=true;
+    child.childOwners = union(child.active ? previous : [], owners);
+    const waiting = this.childrenWaiting.get(id) ?? []; this.childrenWaiting.delete(id);
+    for (const e of waiting) await this.host(e,true);
+    const hooks = this.childHooksWaiting.get(id) ?? []; this.childHooksWaiting.delete(id);
+    for (const o of hooks) await this.hook(o);
+  }
+  async hook(o: ExecutionObservation) {
+    if (o.kind === "prompt") { if (typeof obj(o.prompt).text === "string") this.prompts.set(key(o.sessionID,o.messageID), obj(o.prompt).text as string); return; }
+    const s = this.session(o.sessionID);
+    if (s.invalidated) return;
+    if (s.parent && !s.childOwners && !s.fork) { const waiting=this.childHooksWaiting.get(o.sessionID)??[]; waiting.push(o); this.childHooksWaiting.set(o.sessionID,waiting); return; }
+    if (o.kind === "model.resolve") {
+      const targets=executionOwners(s);
+      if(targets.length) await this.write(targets,{ id:hookID(),section:"Timeline",category:"Model",fields:{Source:"model-resolution-hook", "Observed at":observed(), Agent:o.agent, "Request kind":o.requestKind, Candidate:safe(o.model)} });
+      return;
+    }
+    if (o.kind === "idle") {
+      const targets = executionOwners(s);
+      s.background = list(o.background).length;
+      if (targets.length) await this.write(targets,{ id:hookID(),section:"Statistics",fields:{Source:"idle-hook", "Observed at":observed(), "Background jobs":s.background, Background:safe(o.background)} });
+      return;
+    }
+    const step=s.steps.get(o.messageID), ck=callKey(o.messageID,o.callID);
+    let c=s.calls.get(ck);
+    if (!c && !step) { const k=key(o.sessionID,o.messageID), waiting=this.pendingHooks.get(k)??[]; waiting.push(o); this.pendingHooks.set(k,waiting); return; }
+    if (!c && step) { c={ owners:step.owners,name:o.tool,message:o.messageID,session:o.sessionID }; s.calls.set(ck,c); }
+    if (!c) return;
+    const category=toolCategory(o.tool);
+    const fields:Fields={ Source:"tool-hook", "Observed at":observed(), Session:o.sessionID, Message:o.messageID, Call:o.callID, Tool:o.tool, Agent:o.agent, CodeMode:o.codemode, Phase:o.kind, Input:toolInput(o.tool,o.input), Completeness:"observed hook representation; transformations may precede observation" };
+    const texts:string[]=[];
+    if(o.kind==="tool.completed") {
+      texts.push(...toolOutput(o.tool,o.result));
+      if(category==="Subagent") await this.bindChild(str(obj(obj(o.result).output).sessionID)??str(obj(obj(o.result).metadata).sessionID),o.sessionID,c.owners);
+      if(!omitToolBody(o.tool)) fields["Result metadata"]=safe(obj(o.result).metadata);
+      else fields.Completeness = "body excluded (read, skill, or opaque Code Mode wrapper)";
+      if(category==="Shell") {
+        const output=obj(obj(o.result).output), shellID=str(output.shellID)??str(obj(obj(o.result).metadata).shellID);
+        if(shellID) s.shells.set(shellID,c.owners);
+        fields["Shell result"]=pick(output,["exitCode","signal","wallTimeSeconds","outputPath","shellID"]);
+      }
+    } else if(o.kind==="tool.error" && !omitToolBody(o.tool)) texts.push(textValue(o.error));
+    await this.write(c.owners,{id:hookID(),section:"Timeline",category,fields,texts});
+  }
+  async close() {
+    if(this.pendingHooks.size || this.childrenWaiting.size || this.childHooksWaiting.size) this.warn("unresolved-observations-at-shutdown");
+    this.pendingHooks.clear(); this.childrenWaiting.clear(); this.childHooksWaiting.clear(); this.prompts.clear();
+  }
+}

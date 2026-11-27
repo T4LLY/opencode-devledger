@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: Non-interference
-プラグインは既存のプロンプト、Shell設定、モデル選択、Agent管理、権限、Compaction、Context Modeの処理を変更してはならない（MUST NOT）。
+プラグインは既存のプロンプト、Shell設定、モデル選択、Agent管理、権限、Compaction、ツール出力を変換・圧縮する他プラグインの処理を変更してはならない（MUST NOT）。
 
 #### Scenario: Coexisting mutating hook
 - **WHEN** 別プラグインがツール結果を変更する
@@ -43,7 +43,7 @@
 - **AND** 永続化、記録分類、関連付け、ロックはDevLedgerが所有する
 
 ### Requirement: Target release verification
-OpenCode 2.4.2、検証済みOVA依存バージョン、Windows 11、Node.js 24.20.0、PowerShell 7、Context Mode 2.2.4の対象構成で互換性を検証しなければならない（SHALL）。取得できない情報と未検証項目を区別し、要件との矛盾を無断で解消しない。
+OpenCode 2.4.2、検証済みOVA依存バージョン、Windows 11、Node.js 24.20.0、PowerShell 7、ツール出力を変換・圧縮する他プラグインの対象構成で互換性を検証しなければならない（SHALL）。取得できない情報と未検証項目を区別し、要件との矛盾を無断で解消しない。
 
 #### Scenario: Target compatibility run
 - **WHEN** 対象環境で通常・並列・中断・追加指示・Subagentの実行を試験する

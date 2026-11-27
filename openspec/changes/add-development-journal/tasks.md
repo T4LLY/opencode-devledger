@@ -20,7 +20,7 @@
 ## 3. 互換性・受け入れ検証と提供準備
 
 - [ ] 3.1 OpenCode 2.4.2、固定したOVA依存バージョン、Windows 11、Node.js 24.20.0、PowerShell 7と既存Shellラッパーで、通常・並行セッション、複数プロセス、steer/queue、Subagent、バックグラウンド処理、再試行、Compaction、中断、クラッシュ、再開を実機検証する。
-- [ ] 3.2 Context Mode 2.2.4との登録順別試験、Code Modeの内部Call、最終回答候補の判定、ShellとMCPの出力完全性、ファイル変更、公開APIからの復旧範囲を検証する。取得不可と未検証の項目を明示する。OVAコールバックの例外隔離、必須Capability不足時のホスト継続、購読停止とFlushも実ローダーで検証する。
+- [ ] 3.2 ツール出力を変換・圧縮する他プラグインとの登録順別試験、Code Modeの内部Call、最終回答候補の判定、ShellとMCPの出力完全性、ファイル変更、公開APIからの復旧範囲を検証する。取得不可と未検証の項目を明示する。OVAコールバックの例外隔離、必須Capability不足時のホスト継続、購読停止とFlushも実ローダーで検証する。
 - [ ] 3.3 mdq、mq、ripgrepをWindowsで試験し、Prompt、Result、複数Timeline、同名Statistics、Front Matter、共有ID、フェンス内の疑似見出しの抽出・検索結果を確認する。ディスク上の原文一致とCLI出力の正規化を分けて検証する。verify: query-compatibilityの全シナリオ。
 - [ ] 3.4 Gitと非Git、Worktree、既存ignore、追跡済みファイル、強制追加の限界、OpenCode Snapshotとの関係を検証する。ルート設定を変更しないことを確認する。
 - [ ] 3.5 検証済みのCLIバージョン、PowerShellコマンド、登録・停止方法、取得制約、平文保存とGit除外の限界を文書化する。独自CLIや自動検索は追加しない。
