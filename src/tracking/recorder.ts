@@ -6,6 +6,7 @@ import type { Entry, Fields, RecordIdentity, Category } from "../schema/record.j
 import { key } from "../schema/record.js";
 import { eventFields, type HostEvent, toolCategory, toolInput, toolOutput, omitToolBody } from "../normalizer/events.js";
 import { fileRef, list, obj, pick, safe, str, textValue } from "../normalizer/values.js";
+import { verification } from "../normalizer/verification.js";
 import { Journal } from "../storage/journal.js";
 import { Scope } from "./scope.js";
 import { callKey, createSession, executionOwners, union, type Owners, type SessionState } from "./associations.js";
@@ -155,7 +156,7 @@ export class Recorder {
     if (type === "session.step.ended" || type === "session.step.failed") {
       if (!step) return;
       step.finish = str(d.finish); step.failed = type.endsWith("failed");
-      await this.emit(e,step.owners,"Step",{ Message: message, ...pick(d,["finish","rawFinish","cost","tokens","snapshot","files"]), Duration: e.created - step.started, Error: safe(d.error) }); return;
+      await this.emit(e,step.owners,"Step",{ Message: message, ...pick(d,["finish","rawFinish","cost","tokens","snapshot","files"]), ...(Array.isArray(d.files) ? { "File observation basis": "host Step file list; individual change actor and diff completeness not established" } : {}), Duration: e.created - step.started, Error: safe(d.error) }); return;
     }
     if (type.startsWith("session.execution.") && type !== "session.execution.started") {
       const terminal = s.latestStep && s.steps.get(s.latestStep);
@@ -200,7 +201,7 @@ export class Recorder {
       if (type === "session.tool.called") await this.emit(e,c.owners,category,{ Tool:c.name, Call:call, Message:message, Executed:d.executed, Input:toolInput(c.name,d.input) });
       else if (type === "session.tool.success" || type === "session.tool.failed") {
         if (category === "Subagent") await this.bindChild(str(obj(d.metadata).sessionID),e.session,c.owners);
-        await this.emit(e,c.owners,category,{ Tool:c.name, Call:call, Message:message, Status:type.endsWith("success") ? "success" : "error", Executed:d.executed, Error:omitToolBody(c.name) ? undefined : safe(d.error), Completeness:omitToolBody(c.name) ? "body excluded (read, skill, or opaque Code Mode wrapper)" : "host representation; completeness unknown" },toolOutput(c.name,{ content:d.content }));
+        await this.emit(e,c.owners,category,{ Tool:c.name, Call:call, Message:message, Status:type.endsWith("success") ? "success" : "error", Executed:d.executed, ...(category === "File Modified" && d.metadata !== undefined ? { "File result metadata":safe(d.metadata), "File observation basis":"host Tool result; change actor and diff completeness not established" } : {}), Error:omitToolBody(c.name) ? undefined : safe(d.error), Completeness:omitToolBody(c.name) ? "body excluded (read, skill, or opaque Code Mode wrapper)" : "host representation; completeness unknown" },toolOutput(c.name,{ content:d.content }));
       }
       return;
     }
@@ -249,7 +250,7 @@ export class Recorder {
         }
         texts.push(output);
       }
-      await this.emit(e,target,"Shell",{ ...pick(sh,["id","cwd","shell","status","exit","signal","time"]), Completeness:completeness },texts); return;
+      await this.emit(e,target,"Shell",{ ...pick(sh,["id","cwd","shell","status","exit","signal","time"]), ...verification(sh.command), Completeness:completeness },texts); return;
     }
     if (type === "session.skill.activated") await this.emit(e,target,"Skill",pick(d,["name","id"]));
     else if (type === "session.retry.scheduled") await this.emit(e,target,"Retry",{ ...pick(d,["attempt","at","assistantMessageID"]), Error:safe(d.error) });
@@ -299,6 +300,8 @@ export class Recorder {
     if (!c) return;
     const category=toolCategory(o.tool);
     const fields:Fields={ Source:"tool-hook", "Observed at":observed(), Session:o.sessionID, Message:o.messageID, Call:o.callID, Tool:o.tool, Agent:o.agent, CodeMode:o.codemode, Phase:o.kind, Input:toolInput(o.tool,o.input), Completeness:"observed hook representation; transformations may precede observation" };
+    if (category === "Shell") Object.assign(fields, verification(obj(o.input).command));
+    if (category === "File Modified") fields["File observation basis"] = "Tool Hook representation; change actor and diff completeness not established";
     const texts:string[]=[];
     if(o.kind==="tool.completed") {
       texts.push(...toolOutput(o.tool,o.result));
