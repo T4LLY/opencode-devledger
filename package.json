@@ -1,12 +1,23 @@
 {
   "name": "opencode-devledger",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
-  "exports": { ".": { "types": "./dist/index.d.ts", "import": "./dist/index.js" } },
-  "files": ["dist", "README.md", "docs"],
-  "engines": { "node": ">=24" },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "docs"
+  ],
+  "engines": {
+    "node": ">=24"
+  },
   "scripts": {
     "check": "tsc -p tsconfig.json --noEmit",
     "lint": "node scripts/check-boundaries.mjs",
@@ -15,6 +26,11 @@
     "ci": "node scripts/check-all.mjs",
     "prepack": "npm run build"
   },
-  "dependencies": { "@t4lly/opencode-version-adapter": "0.5.2" },
-  "devDependencies": { "typescript": "~5.8.3", "@types/node": "^24.0.0" }
+  "dependencies": {
+    "@t4lly/opencode-version-adapter": "file:../opencode-version-adapter"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "typescript": "~5.8.3"
+  }
 }

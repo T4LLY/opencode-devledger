@@ -101,6 +101,8 @@ Session IDとMessage IDを基本の記録キーとし、配送、実行、Step�
 
 ### 5. 永続形式
 
+2.4.2の実機プローブでは同一プロセス内の異なるプロジェクトバインディングに同じイベントが配送された。エンベロープのlocation.directoryを正規化時に保持し、バインディングのディレクトリと照合する。workspaceが必要なのに欠落する場合とlocationを持たないイベントはSession Inspectorを使い、所属不明のまま記録しない。受付時のSession Inspectorによる確認も維持する。Session移動が既知なら旧バインディングの帰属を無効化する。使用量更新はSession累積値として区別し、Step使用量に加算しない。観測したIdleだけで最終回答を確定しない。
+
 保存先はOpenCodeの対象プロジェクトルート `.journal/`。OVAのSessionInfo.directoryが常にプロジェクトルートであるとは仮定しない。対象ルートを契約・イベントから確定できなければ書き込まず警告し、必要に応じてOVAの観測契約を拡張する。Gitの場合も任意のShell cwdに追随させない。Worktreeは対象ルートごとに独立させる。非Gitプロジェクトも対応する。ファイル名は受付時ローカル日付と、Session ID・Message IDの曖昧性のない直列化（例: JSON配列のUTF-8）に対するSHA-256先頭16桁（64bit）。完全なIDを照合し、衝突時は既存ファイルを上書きしない。衝突時の別名割当はスキーマの変更になるため、初期案では記録を中止して警告する。
 
 UTF-8、YAML Front Matter、固定のH1見出し `Prompt`、`Timeline`、`Result`、`Statistics`。イベントH2は `Assistant`、`Shell`、`MCP` 等の固定分類で、日時やIDは本文メタデータとする。後続イベントがあればH1の再出現を許す。Front Matterの不変情報以外は追記し、最新状態は最後の該当Statisticsで確認する。履歴の時系列は追記順と観測元シーケンス・時刻を区別する。

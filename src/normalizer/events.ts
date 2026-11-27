@@ -1,16 +1,19 @@
 import type { Category, Fields } from "../schema/record.js";
 import { obj, str, pick, safe, list, textValue } from "./values.js";
-export interface HostEvent { id: string; type: string; session: string; created: number; durable: Fields; data: Fields }
+export interface HostEvent { id: string; type: string; session: string; created: number; durable: Fields; data: Fields; location?: { directory: string; workspaceID?: string } }
 const supported = new Set([
   "session.created", "session.forked", "session.moved", "session.inbox.enqueued", "session.inbox.delivered", "session.inbox.cancelled", "session.inbox.delivery.changed",
   "session.execution.started", "session.execution.succeeded", "session.execution.failed", "session.execution.interrupted",
-  "session.step.started", "session.step.ended", "session.step.failed", "session.text.started", "session.text.delta", "session.text.ended",
+  "session.usage.updated", "session.step.started", "session.step.ended", "session.step.failed", "session.text.started", "session.text.delta", "session.text.ended",
   "session.tool.input.started", "session.tool.progress", "permission.asked", "permission.replied", "form.created", "form.replied", "form.cancelled", "session.tool.called", "session.tool.success", "session.tool.failed", "session.shell.started", "session.shell.ended", "session.skill.activated", "session.retry.scheduled", "session.compaction.started", "session.compaction.ended", "session.compaction.failed", "session.model.selected", "session.agent.selected",
 ]);
 export function event(raw: unknown): HostEvent | undefined {
   const e = obj(raw), data = obj(e.data), type = str(e.type), session = str(data.sessionID) ?? (type === "form.created" ? str(obj(data.form).sessionID) : undefined), id = str(e.id);
   if (!type || !supported.has(type) || !session || !id || typeof e.created !== "number" || !Number.isFinite(e.created)) return undefined;
-  return { id, type, session, created: e.created, durable: pick(e.durable, ["aggregateID", "seq", "version"]), data };
+  const location = obj(e.location), directory = str(location.directory);
+  // Preserve the host envelope's scope; it is independent of the binding's scope.
+  return { id, type, session, created: e.created, durable: pick(e.durable, ["aggregateID", "seq", "version"]), data,
+    ...(directory !== undefined ? { location: { directory, workspaceID: str(location.workspaceID) } } : {}) };
 }
 export function eventFields(e: HostEvent): Fields { return { Source: "host-event", "Host event ID": e.id, Type: e.type, Session: e.session, "Observed host time": e.created, ...e.durable }; }
 export function toolCategory(name: string): Category {

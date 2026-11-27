@@ -1,12 +1,13 @@
 import { randomUUID } from "node:crypto";
-import { realpath, readFile, lstat } from "node:fs/promises";
-import { isAbsolute, relative, sep } from "node:path";
+import { readFile, lstat } from "node:fs/promises";
+import { isAbsolute } from "node:path";
 import type { ExecutionObservation, ObservationLocation, SessionInspector } from "@t4lly/opencode-version-adapter";
 import type { Entry, Fields, RecordIdentity, Category } from "../schema/record.js";
 import { key } from "../schema/record.js";
 import { eventFields, type HostEvent, toolCategory, toolInput, toolOutput, omitToolBody } from "../normalizer/events.js";
 import { fileRef, list, obj, pick, safe, str, textValue } from "../normalizer/values.js";
 import { Journal } from "../storage/journal.js";
+import { Scope } from "./scope.js";
 import { callKey, createSession, executionOwners, union, type Owners, type SessionState } from "./associations.js";
 
 const observed = () => new Date().toISOString();
@@ -21,20 +22,17 @@ export class Recorder {
   private childrenWaiting = new Map<string, HostEvent[]>();
   private childHooksWaiting = new Map<string, ExecutionObservation[]>();
   private journal: Journal;
-  constructor(private readonly location: ObservationLocation, private readonly inspector: SessionInspector, private readonly warn: (code: string) => void) {
+  private scope: Scope;
+  constructor(location: ObservationLocation, inspector: SessionInspector, private readonly warn: (code: string) => void) {
     this.journal = new Journal(location.projectDirectory);
+    this.scope = new Scope(location, inspector);
   }
   private session(id: string) {
     let s = this.sessions.get(id); if (!s) { s = createSession(); this.sessions.set(id, s); } return s;
   }
   private async scoped(id: string): Promise<boolean> {
-    const info = await this.inspector.get(id);
-    if (!info.directory || info.workspaceId !== this.location.workspaceID) return false;
-    const [scope, directory, root] = await Promise.all([realpath(this.location.directory), realpath(info.directory), realpath(this.location.projectDirectory)]);
-    // The binding's location is authoritative only for the matching session location.
-    if (scope !== directory) return false;
-    const rel = relative(root, scope);
-    if (rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) return false;
+    const info = await this.scope.session(id);
+    if (!info) return false;
     this.session(id).parent ??= info.parentID;
     return true;
   }
@@ -71,7 +69,20 @@ export class Recorder {
     } catch { this.warn("journal-create-failed"); }
   }
   async host(e: HostEvent, replay = false): Promise<void> {
-    if (!replay) { if (this.seen.has(e.id)) return; this.seen.add(e.id); }
+    if (!replay) {
+      if (this.seen.has(e.id)) return;
+      if (e.type === "session.moved" && this.sessions.has(e.session)) {
+        this.seen.add(e.id);
+        const moved = this.sessions.get(e.session)!;
+        moved.invalidated = true; moved.delivered = []; moved.steps.clear(); moved.calls.clear(); moved.shells.clear();
+        this.warn("session-moved-attribution-unavailable");
+        return;
+      }
+      // Location-less usage updates are global too; require verified session ownership.
+      if (e.location && !await this.scope.event(e.session, e.location)) return;
+      if (!e.location && !await this.scoped(e.session)) return;
+      this.seen.add(e.id);
+    }
     const d = e.data, s = this.session(e.session), type = e.type;
     if (!replay && typeof e.durable.seq === "number") {
       if (s.lastSequence !== undefined && e.durable.seq < s.lastSequence && /^(session\.(inbox|execution|step\.started|moved|forked|created))/.test(type)) { this.warn("out-of-order-state-event"); return; }
@@ -86,7 +97,7 @@ export class Recorder {
       const waiting = this.childrenWaiting.get(e.session) ?? [];
       waiting.push(e); this.childrenWaiting.set(e.session,waiting); return;
     }
-    if (s.invalidated) return;
+    if (s.invalidated || s.childAmbiguous) return;
     const inbox = str(d.inboxID), message = str(d.assistantMessageID), call = str(d.id);
     const owners = executionOwners(s);
     const step = message ? s.steps.get(message) : undefined;
@@ -152,7 +163,16 @@ export class Recorder {
     }
     if (type.startsWith("session.tool.") && call && message) {
       const c = s.calls.get(callKey(message,call));
-      if (!c) { if (step) this.warn("tool-identity-unavailable"); return; }
+      if (!c) {
+        // Actual 2.4.2 emits failed calls with executed=false even without a Tool Hook.
+        // Only the matching Step proves ownership; do not guess a name or use the latest input.
+        if (type === "session.tool.failed" && step) {
+          await this.emit(e,step.owners,"Error",{ Call:call, Message:message, Status:"error", Executed:d.executed,
+            "Tool identity":"unavailable", Error:d.executed === false ? safe(d.error) : undefined,
+            Completeness:d.executed === false ? "failure before execution" : "tool identity unavailable; body excluded" });
+        } else if (step) this.warn("tool-identity-unavailable");
+        return;
+      }
       const category = toolCategory(c.name);
       if (type === "session.tool.progress") {
         if (category === "Subagent") await this.bindChild(str(obj(d.metadata).sessionID),e.session,c.owners);
@@ -188,6 +208,11 @@ export class Recorder {
       if(target?.length) await this.emit(e,target,"Question",{ ID:fid, Status:type.endsWith("replied")?"answered":"cancelled", Answer:safe(d.answer) });
       return;
     }
+    if (type === "session.usage.updated") {
+      // These are host Session totals, not additional per-Step or per-Prompt usage.
+      if (owners.length) await this.emit(e,owners,"Step",{ "Usage scope":"session total (not additive)", ...pick(d,["cost","tokens"]) },[],"Statistics");
+      return;
+    }
     if (!owners.length && !step?.owners.length && type !== "session.shell.ended") return;
     let target = step?.owners ?? owners;
     if (type === "session.shell.started" || type === "session.shell.ended") {
@@ -215,12 +240,17 @@ export class Recorder {
   }
   private async bindChild(id: string | undefined, parent: string, owners: Owners) {
     if (!id || !owners.length) return;
-    let info; try { info = await this.inspector.get(id); } catch { this.warn("subagent-origin-unverified"); return; }
-    if (info.parentID !== parent || !await this.scoped(id)) { this.warn("subagent-origin-unverified"); return; }
+    let info; try { info = await this.scope.session(id); } catch { this.warn("subagent-origin-unverified"); return; }
+    if (!info || info.parentID !== parent) { this.warn("subagent-origin-unverified"); return; }
     const child = this.session(id); child.parent = parent;
     const previous=child.childOwners??[];
-    if(previous.length&&union(previous,owners).length!==previous.length) child.childAmbiguous=true;
-    child.childOwners = union(child.active ? previous : [], owners);
+    if (child.childAmbiguous || (previous.length && (union(previous,owners).length !== previous.length || previous.length !== owners.length))) {
+      child.childAmbiguous = true;
+      this.childrenWaiting.delete(id); this.childHooksWaiting.delete(id);
+      this.warn("subagent-origin-ambiguous");
+      return;
+    }
+    child.childOwners = owners;
     const waiting = this.childrenWaiting.get(id) ?? []; this.childrenWaiting.delete(id);
     for (const e of waiting) await this.host(e,true);
     const hooks = this.childHooksWaiting.get(id) ?? []; this.childHooksWaiting.delete(id);
@@ -228,8 +258,9 @@ export class Recorder {
   }
   async hook(o: ExecutionObservation) {
     if (o.kind === "prompt") { if (typeof obj(o.prompt).text === "string") this.prompts.set(key(o.sessionID,o.messageID), obj(o.prompt).text as string); return; }
+    if (!await this.scoped(o.sessionID)) return;
     const s = this.session(o.sessionID);
-    if (s.invalidated) return;
+    if (s.invalidated || s.childAmbiguous) return;
     if (s.parent && !s.childOwners && !s.fork) { const waiting=this.childHooksWaiting.get(o.sessionID)??[]; waiting.push(o); this.childHooksWaiting.set(o.sessionID,waiting); return; }
     if (o.kind === "model.resolve") {
       const targets=executionOwners(s);
@@ -264,6 +295,15 @@ export class Recorder {
     await this.write(c.owners,{id:hookID(),section:"Timeline",category,fields,texts});
   }
   async close() {
+    for (const [session, state] of this.sessions) {
+      if (state.invalidated || state.childAmbiguous) continue;
+      for (const [message, step] of state.steps) {
+        for (const [ordinal, text] of step.pending) {
+          await this.write(step.owners,{ id:hookID(), section:"Timeline", category:"Assistant", fields:{Source:"lifecycle-cleanup", Session:session, Message:message, Ordinal:ordinal, Completeness:"incomplete; execution outcome not observed"}, texts:[text] });
+        }
+        step.pending.clear();
+      }
+    }
     if(this.pendingHooks.size || this.childrenWaiting.size || this.childHooksWaiting.size) this.warn("unresolved-observations-at-shutdown");
     this.pendingHooks.clear(); this.childrenWaiting.clear(); this.childHooksWaiting.clear(); this.prompts.clear();
   }
