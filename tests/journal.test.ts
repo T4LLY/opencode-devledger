@@ -32,7 +32,8 @@ test("Git ignores journal and tracked journal blocks subsequent writes",async t=
   execFileSync("git",["init","-q"],{cwd:root});
   const j=new Journal(root); await j.write(r,entry,true);
   assert.equal(execFileSync("git",["status","--porcelain"],{cwd:root,encoding:"utf8"}),"");
-  execFileSync("git",["add","-f",`.journal/${recordName(r)}`],{cwd:root});
+  // This deliberately tracks an ignored file to test refusal, not EOL conversion.
+  execFileSync("git",["-c","core.autocrlf=false","-c","core.safecrlf=false","add","-f",`.journal/${recordName(r)}`],{cwd:root});
   await assert.rejects(j.write(r,append("evt_2")),/tracked journal/);
   const other=join(root,".journal",".gitignore");await writeFile(other,"!*.md\n");
   await assert.rejects(j.write({...r,message:"other"},entry,true));

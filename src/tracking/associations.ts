@@ -5,6 +5,7 @@ export interface StepState { owners: Owners; started: number; texts: Map<number,
 export interface CallState { owners: Owners; name: string; message: string; session: string }
 export interface SessionState {
   accepted: Map<string, RecordIdentity>;
+  synthetic: Map<string, string | undefined>;
   delivered: Owners;
   steps: Map<string, StepState>;
   calls: Map<string, CallState>;
@@ -24,7 +25,7 @@ export interface SessionState {
   fork?: Record<string, unknown>;
 }
 export function createSession(): SessionState {
-  return { accepted: new Map(), delivered: [], steps: new Map(), calls: new Map(), shells: new Map(), questions: new Map(), permissions: new Map(), active: false, invalidated: false, lastCompleted: [] };
+  return { accepted: new Map(), synthetic: new Map(), delivered: [], steps: new Map(), calls: new Map(), shells: new Map(), questions: new Map(), permissions: new Map(), active: false, invalidated: false, lastCompleted: [] };
 }
 export const executionOwners = (s: SessionState): Owners => s.invalidated ? [] : union(s.delivered, s.childOwners ?? []);
 export const callKey = (message: string, call: string) => key(message, call);

@@ -46,14 +46,22 @@ export class Recorder {
   private async emit(e: HostEvent, owners: Owners, category: Category, fields: Fields = {}, texts: string[] = [], section: Entry["section"] = "Timeline", suffix = "") {
     await this.write(owners, { id: e.id + suffix, section, ...(section === "Timeline" ? { category } : {}), fields: { ...eventFields(e), ...fields }, texts });
   }
+  private notificationOwners(parent: string, childID: string | undefined): Owners {
+    const child = childID ? this.sessions.get(childID) : undefined;
+    return child && child.parent === parent && !child.invalidated && !child.childAmbiguous ? child.childOwners ?? [] : [];
+  }
   private async accept(e: HostEvent, s: SessionState) {
     const d = e.data, id = str(d.inboxID), item = obj(d.item), payload = obj(item.payload);
     if (!id) return;
     if (item.type === "synthetic") {
-      const metadata = obj(payload.metadata), childID = str(metadata.childID), child = childID && this.sessions.get(childID);
-      if (metadata.source === "subagent" && child && child.parent === e.session && child.childOwners?.length && !child.childAmbiguous) {
-        await this.emit(e, child.childOwners, "Subagent", { Child: childID, State: metadata.state, Agent: metadata.agent, "Notification ID": id }, typeof payload.text === "string" ? [payload.text] : []);
-      }
+      const metadata = obj(payload.metadata), childID = metadata.source === "subagent" ? str(metadata.childID) : undefined;
+      // Track the notification separately from accepted user inputs. Only a
+      // verified child link may add owners when this inbox item is delivered.
+      const targets = this.notificationOwners(e.session, childID);
+      s.synthetic.set(id, targets.length ? childID : undefined);
+      if (targets.length) {
+        await this.emit(e, targets, "Subagent", { Child: childID, State: metadata.state, Agent: metadata.agent, "Notification ID": id }, typeof payload.text === "string" ? [payload.text] : []);
+      } else if (metadata.source === "subagent") this.warn("subagent-notification-origin-unavailable");
       return;
     }
     if (item.type !== "user" || typeof payload.text !== "string") return;
@@ -102,6 +110,17 @@ export class Recorder {
     const owners = executionOwners(s);
     const step = message ? s.steps.get(message) : undefined;
     if (type === "session.inbox.delivered" || type === "session.inbox.cancelled" || type === "session.inbox.delivery.changed") {
+      if (inbox && s.synthetic.has(inbox)) {
+        const childID = s.synthetic.get(inbox);
+        // Recheck at delivery: a child may have been reused or invalidated
+        // since enqueue. Never infer an origin from the current prompt.
+        const targets = this.notificationOwners(e.session, childID);
+        if (type.endsWith("delivered")) s.delivered = union(s.delivered, targets);
+        if (targets.length) await this.emit(e, targets, "Subagent", { Child: childID, "Notification ID": inbox, Delivery: d.delivery, Status: type.split(".").at(-1) });
+        else if (childID) this.warn("subagent-notification-origin-unavailable");
+        if (!type.endsWith("changed")) s.synthetic.delete(inbox);
+        return;
+      }
       let r = inbox ? s.accepted.get(inbox) : undefined;
       if (!r && inbox && await this.scoped(e.session) && (!s.parent || s.fork)) {
         r=await this.journal.lookup(e.session,inbox);
