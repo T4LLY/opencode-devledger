@@ -24,7 +24,7 @@ export class Recorder {
   private journal: Journal;
   private scope: Scope;
   constructor(location: ObservationLocation, inspector: SessionInspector, private readonly warn: (code: string) => void) {
-    this.journal = new Journal(location.projectDirectory);
+    this.journal = new Journal(location.projectDirectory, warn);
     this.scope = new Scope(location, inspector);
   }
   private session(id: string) {

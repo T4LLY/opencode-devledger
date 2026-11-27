@@ -3,10 +3,11 @@ import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { digest, identityHash, recordName, type Entry, type RecordIdentity } from "../schema/record.js";
 import { frame, header, inspect } from "./markdown.js";
+import { recoverTail } from "./recovery.js";
 import { hasCode, prepare } from "./project.js";
 
 export class Journal {
-  constructor(private readonly root: string) {}
+  constructor(private readonly root: string, private readonly warn: (code: string) => void = () => {}) {}
   async lookup(session: string, message: string): Promise<RecordIdentity | undefined> {
     const r={session,message,created:0}, hash=identityHash(r), dir=join(this.root,".journal");
     let names: string[];
@@ -45,8 +46,13 @@ export class Journal {
       }
       const stat = await lstat(path);
       if (!stat.isFile() || stat.isSymbolicLink()) throw Error("unsafe record file");
-      const ids = inspect(await readFile(path), record);
-      if (ids.has(digest(entry.id))) return;
+      const bytes = await readFile(path);
+      const inspection = inspect(bytes, record);
+      if (inspection.partialOffset !== undefined) {
+        await recoverTail(project, path, hash, bytes, inspection.partialOffset);
+        this.warn("journal-partial-tail-recovered");
+      }
+      if (inspection.ids.has(digest(entry.id))) return;
       const f = await open(path, "a");
       try { await f.writeFile(frame(entry)); await f.sync(); } finally { await f.close(); }
     } finally { await rmdir(lock); }

@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import { lstat, mkdir, open, realpath, readFile } from "node:fs/promises";
 import { dirname, join, isAbsolute } from "node:path";
 import { promisify } from "node:util";
+import { setTimeout as delay } from "node:timers/promises";
 const exec = promisify(execFile);
 export function hasCode(error: unknown, code: string): boolean { return typeof error === "object" && error !== null && "code" in error && error.code === code; }
 async function exists(path: string): Promise<boolean> { try { await lstat(path); return true; } catch (e) { if (hasCode(e, "ENOENT")) return false; throw e; } }
@@ -19,7 +20,14 @@ export async function prepare(root: string): Promise<{ dir: string; verify: (nam
   const ignore = join(dir, ".gitignore");
   try { const handle = await open(ignore, "wx", 0o600); try { await handle.writeFile("*\n"); await handle.sync(); } finally { await handle.close(); } }
   catch (e) { if (!hasCode(e, "EEXIST")) throw e; }
-  if (!(await lstat(ignore)).isFile() || (await lstat(ignore)).isSymbolicLink()) throw Error("unsafe ignore file");
+  // Another process may have exclusively created the ignore file but not yet
+  // finished its first write. Wait briefly for it; never overwrite its contents.
+  for (let attempt = 0; ; attempt++) {
+    const stat = await lstat(ignore);
+    if (!stat.isFile() || stat.isSymbolicLink()) throw Error("unsafe ignore file");
+    if (stat.size > 0 || attempt >= 30) break;
+    await delay(20);
+  }
   const gitRepo = await gitAncestor(root);
   if (!gitRepo && (await readFile(ignore, "utf8")).trim() !== "*") throw Error("unverified ignore");
   async function verify(name: string) {

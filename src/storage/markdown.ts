@@ -21,7 +21,8 @@ export function frame(entry: Entry): Buffer {
   return Buffer.concat([Buffer.from(`<!-- devledger:frame ${bytes.length} ${digest(bytes)} ${digest(entry.id)} -->\n`), bytes]);
 }
 /** Read only self-generated persistence framing; not a Markdown search parser. */
-export function inspect(bytes: Buffer, r: RecordIdentity): Set<string> {
+export interface Inspection { ids: Set<string>; partialOffset?: number }
+export function inspect(bytes: Buffer, r: RecordIdentity): Inspection {
   const end = bytes.indexOf("\n---\n\n", 4);
   if (end < 0) throw Error("incomplete header");
   const prefix = bytes.subarray(0, end + 6).toString("utf8");
@@ -35,11 +36,17 @@ export function inspect(bytes: Buffer, r: RecordIdentity): Set<string> {
     const m = /^<!-- devledger:frame (\d+) ([a-f0-9]{64}) ([a-f0-9]{64}) -->$/.exec(bytes.subarray(offset, nl).toString());
     if (!m) throw Error("invalid frame");
     const size = Number(m[1]);
-    if (!Number.isSafeInteger(size) || size <= 0 || nl + 1 + size > bytes.length) throw Error("partial frame");
+    if (!Number.isSafeInteger(size) || size <= 0 || ids.has(m[3])) throw Error("invalid frame size or duplicate");
+    if (size > bytes.length - nl - 1) {
+      // Only recover after a complete, verified initial frame and a full valid
+      // marker. Unknown corruption, an incomplete header or marker is fatal.
+      if (!ids.size) throw Error("incomplete initial frame");
+      return { ids, partialOffset: offset };
+    }
     const body = bytes.subarray(nl + 1, nl + 1 + size);
     if (digest(body) !== m[2] || ids.has(m[3])) throw Error("invalid frame checksum or duplicate");
     ids.add(m[3]); offset = nl + 1 + size;
   }
   if (!ids.size) throw Error("missing initial frame");
-  return ids;
+  return { ids };
 }
