@@ -4,7 +4,7 @@ import { isAbsolute } from "node:path";
 import type { ExecutionObservation, ObservationLocation, SessionInspector } from "@t4lly/opencode-version-adapter";
 import type { Entry, Fields, RecordIdentity, Category } from "../schema/record.js";
 import { key } from "../schema/record.js";
-import { eventFields, type HostEvent, toolCategory, toolInput, toolOutput, omitToolBody } from "../normalizer/events.js";
+import { eventFields, type HostEvent, toolCategory, toolClassification, toolInput, toolOutput, omitToolBody } from "../normalizer/events.js";
 import { fileRef, list, obj, pick, safe, str, textValue } from "../normalizer/values.js";
 import { verification } from "../normalizer/verification.js";
 import { Journal } from "../storage/journal.js";
@@ -198,7 +198,9 @@ export class Recorder {
       return;
     }
     if (type === "session.tool.input.started" && step && call && typeof d.name === "string") {
-      s.calls.set(callKey(message!,call),{ owners: step.owners, name:d.name, message:message!, session:e.session }); return;
+      s.calls.set(callKey(message!,call),{ owners: step.owners, name:d.name, message:message!, session:e.session });
+      await this.emit(e,step.owners,toolCategory(d.name),{ Tool:d.name, Call:call, Message:message, ...toolClassification(d.name), Status:"input started; execution not established" });
+      return;
     }
     if (type.startsWith("session.tool.") && call && message) {
       const c = s.calls.get(callKey(message,call));
@@ -212,15 +214,19 @@ export class Recorder {
         } else if (step) this.warn("tool-identity-unavailable");
         return;
       }
-      const category = toolCategory(c.name);
+      const category = toolCategory(c.name), excluded = omitToolBody(c.name);
+      const identity = { Tool:c.name, Call:call, Message:message, ...toolClassification(c.name) };
+      const body = d.content === undefined ? [] : toolOutput(c.name,{ content:d.content });
+      const completeness = excluded ? "body excluded (read, skill, or opaque Code Mode wrapper)" : d.content === undefined ? "host content unavailable" : "host representation; completeness unknown";
       if (type === "session.tool.progress") {
         if (category === "Subagent") await this.bindChild(str(obj(d.metadata).sessionID),e.session,c.owners);
+        await this.emit(e,c.owners,category,{ ...identity, Status:"progress", Executed:d.executed, "Progress metadata":excluded ? undefined : safe(d.metadata), Completeness:completeness },body);
         return;
       }
-      if (type === "session.tool.called") await this.emit(e,c.owners,category,{ Tool:c.name, Call:call, Message:message, Executed:d.executed, Input:toolInput(c.name,d.input) });
+      if (type === "session.tool.called") await this.emit(e,c.owners,category,{ ...identity, Executed:d.executed, Input:toolInput(c.name,d.input) });
       else if (type === "session.tool.success" || type === "session.tool.failed") {
         if (category === "Subagent") await this.bindChild(str(obj(d.metadata).sessionID),e.session,c.owners);
-        await this.emit(e,c.owners,category,{ Tool:c.name, Call:call, Message:message, Status:type.endsWith("success") ? "success" : "error", Executed:d.executed, ...(category === "File Modified" && d.metadata !== undefined ? { "File result metadata":safe(d.metadata), "File observation basis":"host Tool result; change actor and diff completeness not established" } : {}), Error:omitToolBody(c.name) ? undefined : safe(d.error), Completeness:omitToolBody(c.name) ? "body excluded (read, skill, or opaque Code Mode wrapper)" : "host representation; completeness unknown" },toolOutput(c.name,{ content:d.content }));
+        await this.emit(e,c.owners,category,{ ...identity, Status:type.endsWith("success") ? "success" : "error", Executed:d.executed, ...(category === "File Modified" && d.metadata !== undefined ? { "File result metadata":safe(d.metadata), "File observation basis":"host Tool result; change actor and diff completeness not established" } : {}), Error:excluded ? undefined : safe(d.error), Completeness:completeness },body);
       }
       return;
     }
@@ -318,7 +324,7 @@ export class Recorder {
     if (!c && step) { c={ owners:step.owners,name:o.tool,message:o.messageID,session:o.sessionID }; s.calls.set(ck,c); }
     if (!c) return;
     const category=toolCategory(o.tool);
-    const fields:Fields={ Source:"tool-hook", "Observed at":observed(), Session:o.sessionID, Message:o.messageID, Call:o.callID, Tool:o.tool, Agent:o.agent, CodeMode:o.codemode, Phase:o.kind, Input:toolInput(o.tool,o.input), Completeness:"observed hook representation; transformations may precede observation" };
+    const fields:Fields={ Source:"tool-hook", "Observed at":observed(), Session:o.sessionID, Message:o.messageID, Call:o.callID, Tool:o.tool, ...toolClassification(o.tool), Agent:o.agent, CodeMode:o.codemode, Phase:o.kind, Input:toolInput(o.tool,o.input), Completeness:"observed hook representation; transformations may precede observation" };
     if (category === "Shell") Object.assign(fields, verification(obj(o.input).command));
     if (category === "File Modified") fields["File observation basis"] = "Tool Hook representation; change actor and diff completeness not established";
     const texts:string[]=[];

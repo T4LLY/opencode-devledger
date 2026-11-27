@@ -26,6 +26,11 @@ export function toolCategory(name: string): Category {
   if (["websearch", "webfetch", "grep", "glob", "opencode.tool.websearch", "opencode.tool.webfetch", "opencode.tool.grep", "opencode.tool.glob"].includes(name)) return "Search";
   return "Tool";
 }
+/** Name matching is mechanical classification, not proof of a host tool's origin. */
+export function toolClassification(name: string): Fields {
+  const category = toolCategory(name);
+  return { "Tool classification basis": category === "Tool" ? "unclassified tool name; origin unavailable" : "exact known-name match; origin not verified" };
+}
 export function toolInput(name: string, input: unknown): unknown {
   if (toolCategory(name) === "File Read") return pick(input, ["path", "filePath", "offset", "limit", "start", "end"]);
   if (toolCategory(name) === "Skill") return pick(input,["name","id"]);
