@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { lstat, realpath } from "node:fs/promises";
-import { dirname, isAbsolute, join } from "node:path";
+import { dirname, isAbsolute, join, relative } from "node:path";
 import { promisify } from "node:util";
 import type { Fields } from "../schema/record.js";
 
@@ -98,6 +98,10 @@ export async function observeGitChanges(root: string): Promise<GitObservation> {
     if (!isAbsolute(root)) return unavailable("project root unavailable");
     root = await realpath(root);
     if (!await gitAncestor(root)) return unavailable("not a Git project");
+    try {
+      const top = await realpath((await git(root,["rev-parse","--show-toplevel"])).trim());
+      fields["Git root matches project"] = relative(root,top) === "";
+    } catch { fields["Git root matches project"] = false; }
     const info = await gitInfo(root);
     Object.assign(fields, info);
     const commit = info["Git commit"];

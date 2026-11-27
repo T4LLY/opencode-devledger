@@ -207,3 +207,7 @@ mdq/mqのクエリは実機検証後に確定する。CIは型チェック、Lin
 ## Migration Plan
 
 新規導入。既存リポジトリの仕様、履歴、設定の移行なし。プラグイン無効化・削除で記録を停止し、既存Markdownは削除しない。
+
+## 実測後の提供範囲（OVA 0.5.3）
+
+ユーザー承認に基づき初期提供はライブ観測と保存済み履歴の復旧を対象とする。停止期間中の未観測イベントは、実測した公開HTTP APIがwatermarkのみ返したため、再取得を必須としない。復旧・再配送時に観測範囲の限界を記録し、欠落件数は推定しない。公開Plugin APIで実測済みのtool.list/mcp.list/vcs.diffはOVAのtool-catalog/vcs-diff契約から利用する。Session差分HTTP APIへの直接接続や別CLIの起動は導入しない。working diffはSnapshot固有差分ではない。対象のStepファイル・ルート内のみ記録し、既存Git観測を維持する。

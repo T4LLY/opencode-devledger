@@ -1,14 +1,16 @@
 import { randomUUID } from "node:crypto";
 import { readFile, lstat } from "node:fs/promises";
 import { isAbsolute } from "node:path";
-import type { ExecutionObservation, ObservationLocation, SessionInspector } from "@t4lly/opencode-version-adapter";
+import type { ExecutionObservation, ObservationLocation, SessionInspector, ToolCatalog, VcsDiffReader } from "@t4lly/opencode-version-adapter";
 import type { Entry, Fields, RecordIdentity, Category } from "../schema/record.js";
 import { key } from "../schema/record.js";
-import { eventFields, type HostEvent, toolCategory, toolClassification, toolInput, toolOutput, omitToolBody } from "../normalizer/events.js";
+import { eventFields, type HostEvent, toolInput, toolOutput, omitToolBody } from "../normalizer/events.js";
 import { fileRef, list, obj, pick, safe, str, textValue } from "../normalizer/values.js";
 import { verification } from "../normalizer/verification.js";
 import { Journal } from "../storage/journal.js";
 import { observeGitChanges } from "../storage/git.js";
+import { ToolEvidence, classification } from "./tool-evidence.js";
+import { observeHostDiff } from "../storage/host-diff.js";
 import { Scope } from "./scope.js";
 import { callKey, createSession, executionOwners, union, type Owners, type SessionState } from "./associations.js";
 
@@ -25,7 +27,9 @@ export class Recorder {
   private childHooksWaiting = new Map<string, ExecutionObservation[]>();
   private journal: Journal;
   private scope: Scope;
-  constructor(private readonly location: ObservationLocation, inspector: SessionInspector, private readonly warn: (code: string) => void) {
+  private toolEvidence: ToolEvidence;
+  constructor(private readonly location: ObservationLocation, inspector: SessionInspector, private readonly warn: (code: string) => void, catalog?: ToolCatalog, private readonly vcsDiff?: VcsDiffReader) {
+    this.toolEvidence = new ToolEvidence(catalog);
     this.journal = new Journal(location.projectDirectory, warn);
     this.scope = new Scope(location, inspector);
   }
@@ -73,7 +77,7 @@ export class Recorder {
     if (s.parent && !s.fork) return; // internal child prompt, not a new user record
     const r: RecordIdentity = { session: e.session, message: id, created: e.created };
     const original = this.prompts.get(key(e.session,id)); this.prompts.delete(key(e.session,id));
-    const fields = { ...eventFields(e), Delivery: item.delivery, "Input source": original === undefined ? "accepted; pre-hook original unavailable" : "accepted and hook-observed", Attachments: list(payload.files).map(fileRef), Agents: list(payload.agents).map(a => pick(a,["name","mention"])), Skills: list(payload.skills).map(a => pick(a,["name","id"])), Fork: s.fork };
+    const fields = { ...eventFields(e), Delivery: item.delivery, "Observation coverage":"live observations only; downtime not replayed", "Input source": original === undefined ? "accepted; pre-hook original unavailable" : "accepted and hook-observed", Attachments: list(payload.files).map(fileRef), Agents: list(payload.agents).map(a => pick(a,["name","mention"])), Skills: list(payload.skills).map(a => pick(a,["name","id"])), Fork: s.fork };
     const texts = original !== undefined && original !== payload.text ? [original, payload.text] : [payload.text];
     try {
       await this.journal.write(r, { id: e.id, section: "Prompt", fields: { ...fields, "Text order": texts.length === 2 ? ["hook-observed", "accepted"] : ["accepted"] }, texts }, true);
@@ -130,16 +134,17 @@ export class Recorder {
         return;
       }
       let r = inbox ? s.accepted.get(inbox) : undefined;
+      let resumedFromDisk = false;
       if (!r && inbox && await this.scoped(e.session) && (!s.parent || s.fork)) {
         try { r=await this.journal.lookup(e.session,inbox); }
         catch { this.warn("record-resume-unavailable"); return; }
-        if(r) s.accepted.set(inbox,r);
+        if(r) { s.accepted.set(inbox,r); resumedFromDisk = true; }
       }
       if (r) {
         // A persisted delivery can be replayed after restart. It proves an
         // historical association, not that the input belongs to this execution.
         // Use the atomic append result, rather than a separate check/read race.
-        const appended = await this.emit(e,[r],"Input", { Delivery: d.delivery, Status: type.split(".").at(-1) });
+        const appended = await this.emit(e,[r],"Input", { Delivery: d.delivery, Status: type.split(".").at(-1), "Observation coverage":resumedFromDisk ? "existing journal resumed; downtime events not replayed" : "live observations only; downtime events not replayed" });
         if (type.endsWith("delivered")) {
           if (appended === 1) s.delivered = union(s.delivered,[r]);
           else this.warn("delivery-not-new-or-unpersisted");
@@ -174,6 +179,10 @@ export class Recorder {
       if (Array.isArray(d.files) && d.files.length) {
         const git = await observeGitChanges(this.location.projectDirectory);
         await this.emit(e,step.owners,"Git",{ Message:message, ...git.fields },git.texts,"Timeline",":git");
+        if (this.vcsDiff) {
+          const diff = await observeHostDiff(this.vcsDiff,this.location,d.files,git.fields);
+          await this.emit(e,step.owners,"File Modified",{ Message:message,...diff.fields },diff.texts,"Timeline",":host-vcs");
+        }
       }
       return;
     }
@@ -198,8 +207,11 @@ export class Recorder {
       return;
     }
     if (type === "session.tool.input.started" && step && call && typeof d.name === "string") {
-      s.calls.set(callKey(message!,call),{ owners: step.owners, name:d.name, message:message!, session:e.session });
-      await this.emit(e,step.owners,toolCategory(d.name),{ Tool:d.name, Call:call, Message:message, ...toolClassification(d.name), Status:"input started; execution not established" });
+      const ck = callKey(message!,call), existing = s.calls.get(ck);
+      const namespace = existing?.name === d.name ? existing.namespace : await this.toolEvidence.namespace(d.name);
+      s.calls.set(ck,{ owners: step.owners, name:d.name, message:message!, session:e.session, namespace });
+      const classified = classification(d.name,namespace);
+      await this.emit(e,step.owners,classified.category,{ Tool:d.name, Call:call, Message:message, ...classified.fields, Status:"input started; execution not established" });
       return;
     }
     if (type.startsWith("session.tool.") && call && message) {
@@ -214,8 +226,8 @@ export class Recorder {
         } else if (step) this.warn("tool-identity-unavailable");
         return;
       }
-      const category = toolCategory(c.name), excluded = omitToolBody(c.name);
-      const identity = { Tool:c.name, Call:call, Message:message, ...toolClassification(c.name) };
+      const {category, fields:classificationFields} = classification(c.name,c.namespace), excluded = omitToolBody(c.name);
+      const identity = { Tool:c.name, Call:call, Message:message, ...classificationFields };
       const body = d.content === undefined ? [] : toolOutput(c.name,{ content:d.content });
       const completeness = excluded ? "body excluded (read, skill, or opaque Code Mode wrapper)" : d.content === undefined ? "host content unavailable" : "host representation; completeness unknown";
       if (type === "session.tool.progress") {
@@ -321,10 +333,10 @@ export class Recorder {
     const step=s.steps.get(o.messageID), ck=callKey(o.messageID,o.callID);
     let c=s.calls.get(ck);
     if (!c && !step) { const k=key(o.sessionID,o.messageID), waiting=this.pendingHooks.get(k)??[]; waiting.push(o); this.pendingHooks.set(k,waiting); return; }
-    if (!c && step) { c={ owners:step.owners,name:o.tool,message:o.messageID,session:o.sessionID }; s.calls.set(ck,c); }
+    if (!c && step) { c={ owners:step.owners,name:o.tool,message:o.messageID,session:o.sessionID,namespace:await this.toolEvidence.namespace(o.tool) }; s.calls.set(ck,c); }
     if (!c) return;
-    const category=toolCategory(o.tool);
-    const fields:Fields={ Source:"tool-hook", "Observed at":observed(), Session:o.sessionID, Message:o.messageID, Call:o.callID, Tool:o.tool, ...toolClassification(o.tool), Agent:o.agent, CodeMode:o.codemode, Phase:o.kind, Input:toolInput(o.tool,o.input), Completeness:"observed hook representation; transformations may precede observation" };
+    const {category,fields:classificationFields}=classification(o.tool,c.name===o.tool?c.namespace:undefined);
+    const fields:Fields={ Source:"tool-hook", "Observed at":observed(), Session:o.sessionID, Message:o.messageID, Call:o.callID, Tool:o.tool, ...classificationFields, Agent:o.agent, CodeMode:o.codemode, Phase:o.kind, Input:toolInput(o.tool,o.input), Completeness:"observed hook representation; transformations may precede observation" };
     if (category === "Shell") Object.assign(fields, verification(obj(o.input).command));
     if (category === "File Modified") fields["File observation basis"] = "Tool Hook representation; change actor and diff completeness not established";
     const texts:string[]=[];

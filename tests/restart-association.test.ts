@@ -56,7 +56,7 @@ test("restart with explicit new delivery resumes the existing record; historical
   // No new prompt or acceptance is needed to find the existing Markdown.
   await again.host(f.delivery("a")); await f.answer(again, "m3", "RESUMED_A"); await again.close();
   const after = await f.content("a");
-  assert.ok(after.startsWith(before)); assert.match(after, /RESUMED_A/);
+  assert.ok(after.startsWith(before)); assert.match(after, /RESUMED_A/); assert.match(after, /existing journal resumed; downtime events not replayed/);
   assert.doesNotMatch(await f.content("b"), /RESUMED_A/);
 });
 

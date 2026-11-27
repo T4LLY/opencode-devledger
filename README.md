@@ -1,10 +1,10 @@
 # opencode-devledger
 
-OpenCode 2.4.2向けのローカル開発履歴記録プラグイン（0.1.8）。OVAの公開契約のみを利用し、記録用LLM・ツール・独自検索CLIを追加しない。
+OpenCode 2.4.2向けのローカル開発履歴記録プラグイン（0.1.9）。OVAの公開契約のみを利用し、記録用LLM・ツール・独自検索CLIを追加しない。
 
 ## 開発・検証
 
-OVA 0.5.2の実装パッチを先に適用し、依存関係をインストールした環境で `npm run ci` を実行する。未公開のOVAはローカルで `npm pack` し、DevLedger側でそのtarballを `npm install --no-save <tarball>` によりインストールできる。公開済みになれば通常の `npm install` で固定バージョンを取得する。OpenSpec CLIは別途必要。
+OVA 0.5.3の実装パッチを先に適用し、依存関係をインストールした環境で `npm run ci` を実行する。ローカルOVAをビルドした後、DevLedgerで `npm install --save "file:../opencode-version-adapter"` を実行して依存関係を更新する（既存のローカル依存指定はパッチで上書きしない）。OpenSpec CLIは別途必要。
 
 DevLedger側も `npm run ci` で型チェック・境界チェック・ビルド・テスト・OpenSpec strict検証を実行する。各検証の失敗後も残りを実行する。
 
@@ -36,3 +36,7 @@ DevLedger側も `npm run ci` で型チェック・境界チェック・ビルド
 ## ツール進捗と分類
 
 Tool入力開始は実行済みとは扱わず、Call IDが関連付けられた進捗イベントの取得可能な本文・メタデータも記録する。File Read、Skill、外側のCode Mode executeの本文・進捗メタデータは除外する。検索などの分類は既知の名前との完全一致を根拠として記録し、ツールの実際の提供元を保証しない。未識別ツールは汎用Toolのままとし、名前の接頭辞からMCPを推定しない。ホストイベントに結果本文がない場合は取得不能を明記する。
+
+## MCPとホスト差分
+
+OVAのツール一覧とMCP一覧で完全一致するID・namespaceを観測したCallのみMCPと分類する。取得不能や曖昧な場合は既存分類を維持する。5秒間の観測カタログを使い、Call内の分類を維持する。Gitルートと一致するプロジェクトルートの変更Stepでは既存Git補足観測に加えてホストVCS working diffの対応ファイルを保存する。これはSession/Snapshot固有差分ではない。停止中のイベント再取得は実測で本文が返らなかったため対象外とし、停止中の履歴の完全性は保証しない。

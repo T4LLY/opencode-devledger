@@ -70,3 +70,9 @@
 - 既存の `session.tool.input.started` と `session.tool.progress` を対応Callの記録に残す。入力開始は実行済みの証拠ではない。進捗の本文・メタデータは既存の収集制限を適用し、read/skill/opaque Code Mode wrapperでは除外する。host Tool終端イベントでcontentが存在しない場合は取得不能として記録し、空のオブジェクトを結果として捏造しない。hostとHookの既知名分類に根拠を追加し、未知名からMCP提供元を推定しない。
 - 固定バージョンの外部ソースは再取得できず、実際のTool progressの本文・メタデータ、MCP固有分類、Snapshotの完全差分取得、停止中の未観測イベント復旧は未検証または未実装。OVA契約には提供元の識別子がないため、MCP分類は完了扱いしない。
 - 合成イベント回帰テスト2件を追加。Linux / Node 22 / ローカルOVA 0.5.2の型定義で型チェック・境界チェック・ビルド・全25テストに合格。OpenSpec CLIは未導入のため正式検証は未実施。Windows/OpenCode実機での今回の進捗イベントは未検証。OVAは変更していない。
+
+## 0.1.9 — 実測カタログとホストworking diff
+
+- 追加実測の `tool.list` / `mcp.list` / `vcs.diff` の配列形状、ID・namespaceの一致、ファイル・patch・追加削除行の観測に基づき、OVA 0.5.3に `tool-catalog` と `vcs-diff` を追加した。Tool分類は観測カタログの一意な完全一致であり、提供元の絶対的な証明ではない。読取失敗時は従来分類とGit/Tool観測を維持する。
+- ホストのworking diffはGitルートとプロジェクトルートが一致し、既存Gitのworking-tree観測が成功した場合だけ要求し、Stepの報告ファイルと照合して取得する。ホスト自身のVCS実装の内部動作は未検証。Session/Snapshot固有差分は取得しない。公開HTTP APIのセッション差分の取得は実測済みだが、別プロセスやHTTP認証を導入しない方針で初期提供の対象外とした。停止中のAPI再取得ではwatermarkのみが返ったため、停止期間の復元・厳密な欠落件数検出は対象外とし、ライブ観測の範囲を記録する。
+- Linux / Node 22でDevLedgerの型チェック・境界チェック・ビルド・全27テストに合格。OVAの新規読取テスト2件と境界チェックに合格。OVA全体のビルド・型検査はzod未取得により未完了（生成型定義を使用）。OpenSpec CLIは未導入。Windows/OpenCode実機の統合動作とmdq/mq受け入れは未検証。ローカル依存を上書きしないためDevLedgerの依存指定はインストールコマンドで更新する。

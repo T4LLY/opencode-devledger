@@ -49,3 +49,8 @@
 - **WHEN** プラグイン終了時に未処理の書き込みが残る
 - **THEN** 利用可能な終了処理でキューをFlushする
 - **AND** 未保存が残る場合は取得可能な範囲で警告する
+
+#### Scenario: Observation stopped and restarted
+- **WHEN** a new delivery resumes an existing journal after observation has stopped
+- **THEN** the journal SHALL identify the resumed coverage as live observations only
+- **AND** it SHALL NOT claim to reconstruct the missing interval or use private host storage to replay it

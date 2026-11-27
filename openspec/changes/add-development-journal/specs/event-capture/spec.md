@@ -45,6 +45,7 @@
 - **WHEN** MCPまたは検索ツールの入出力を観測する
 - **THEN** 取得可能な入出力を記録する
 - **AND** ツールの分類根拠を保持する
+- **AND** MCP分類はOVAのTool ID・namespaceとMCP一覧の一意な完全一致に基づき、取得不能・曖昧時は推測しない
 
 ### Requirement: File and version control observations
 ファイル読み込みはパス・範囲・成否のみを保存しなければならない（SHALL）。作成・変更・削除・移動は取得できたパス、差分、行数を記録する。Gitのブランチ・コミットも取得可能なら記録する。
@@ -58,6 +59,11 @@
 - **WHEN** ToolまたはSnapshotから変更情報を取得する
 - **THEN** 観測できた変更と差分を保持する
 - **AND** 変更主体や行数が不明なら断定しない
+
+#### Scenario: Host working diff
+- **WHEN** 対象ルートの変更StepについてOVAからworking diffを取得できる
+- **THEN** 対応するファイルの差分と行数を観測値として保持する
+- **AND** Session/Snapshot固有差分とはみなさず、利用不能時は既存Git・Tool観測を保持する
 
 #### Scenario: Concurrent unrelated edits
 - **WHEN** 並列作業によりGit差分に他の変更が含まれる
