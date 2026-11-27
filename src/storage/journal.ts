@@ -22,7 +22,8 @@ export class Journal {
     if(!Number.isFinite(created)) throw Error("invalid record creation time");
     return {session,message,created};
   }
-  async write(record: RecordIdentity, entry: Entry, create = false): Promise<void> {
+  /** True only when this call durably appended a new frame under the record lock. */
+  async write(record: RecordIdentity, entry: Entry, create = false): Promise<boolean> {
     const project = await prepare(this.root);
     const hash = identityHash(record);
     const lock = join(project.dir, `${hash}.lock`);
@@ -42,7 +43,7 @@ export class Journal {
         const entryWithGit = { ...entry, fields: { ...entry.fields, ...await project.gitInfo() } };
         const f = await open(path, "wx", 0o600);
         try { await f.writeFile(Buffer.concat([Buffer.from(header(record)), frame(entryWithGit)])); await f.sync(); } finally { await f.close(); }
-        return;
+        return true;
       }
       const stat = await lstat(path);
       if (!stat.isFile() || stat.isSymbolicLink()) throw Error("unsafe record file");
@@ -52,9 +53,10 @@ export class Journal {
         await recoverTail(project, path, hash, bytes, inspection.partialOffset);
         this.warn("journal-partial-tail-recovered");
       }
-      if (inspection.ids.has(digest(entry.id))) return;
+      if (inspection.ids.has(digest(entry.id))) return false;
       const f = await open(path, "a");
       try { await f.writeFile(frame(entry)); await f.sync(); } finally { await f.close(); }
+      return true;
     } finally { await rmdir(lock); }
   }
 }

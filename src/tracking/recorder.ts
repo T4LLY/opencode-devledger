@@ -8,6 +8,7 @@ import { eventFields, type HostEvent, toolCategory, toolInput, toolOutput, omitT
 import { fileRef, list, obj, pick, safe, str, textValue } from "../normalizer/values.js";
 import { verification } from "../normalizer/verification.js";
 import { Journal } from "../storage/journal.js";
+import { observeGitChanges } from "../storage/git.js";
 import { Scope } from "./scope.js";
 import { callKey, createSession, executionOwners, union, type Owners, type SessionState } from "./associations.js";
 
@@ -24,7 +25,7 @@ export class Recorder {
   private childHooksWaiting = new Map<string, ExecutionObservation[]>();
   private journal: Journal;
   private scope: Scope;
-  constructor(location: ObservationLocation, inspector: SessionInspector, private readonly warn: (code: string) => void) {
+  constructor(private readonly location: ObservationLocation, inspector: SessionInspector, private readonly warn: (code: string) => void) {
     this.journal = new Journal(location.projectDirectory, warn);
     this.scope = new Scope(location, inspector);
   }
@@ -38,14 +39,16 @@ export class Recorder {
     return true;
   }
   private async write(owners: Owners, entry: Entry) {
-    if (!owners.length) { this.warn("unresolved-attribution"); return; }
+    if (!owners.length) { this.warn("unresolved-attribution"); return 0; }
+    let appended = 0;
     for (const r of owners) {
-      try { await this.journal.write(r, { ...entry, fields: { ...entry.fields, ...related(owners) } }); }
+      try { if (await this.journal.write(r, { ...entry, fields: { ...entry.fields, ...related(owners) } })) appended++; }
       catch { this.warn("journal-write-failed"); }
     }
+    return appended;
   }
   private async emit(e: HostEvent, owners: Owners, category: Category, fields: Fields = {}, texts: string[] = [], section: Entry["section"] = "Timeline", suffix = "") {
-    await this.write(owners, { id: e.id + suffix, section, ...(section === "Timeline" ? { category } : {}), fields: { ...eventFields(e), ...fields }, texts });
+    return this.write(owners, { id: e.id + suffix, section, ...(section === "Timeline" ? { category } : {}), fields: { ...eventFields(e), ...fields }, texts });
   }
   private notificationOwners(parent: string, childID: string | undefined): Owners {
     const child = childID ? this.sessions.get(childID) : undefined;
@@ -116,20 +119,31 @@ export class Recorder {
         // Recheck at delivery: a child may have been reused or invalidated
         // since enqueue. Never infer an origin from the current prompt.
         const targets = this.notificationOwners(e.session, childID);
-        if (type.endsWith("delivered")) s.delivered = union(s.delivered, targets);
-        if (targets.length) await this.emit(e, targets, "Subagent", { Child: childID, "Notification ID": inbox, Delivery: d.delivery, Status: type.split(".").at(-1) });
-        else if (childID) this.warn("subagent-notification-origin-unavailable");
+        if (targets.length) {
+          const appended = await this.emit(e, targets, "Subagent", { Child: childID, "Notification ID": inbox, Delivery: d.delivery, Status: type.split(".").at(-1) });
+          if (type.endsWith("delivered")) {
+            if (appended === targets.length) s.delivered = union(s.delivered, targets);
+            else this.warn("delivery-not-new-or-unpersisted");
+          }
+        } else if (childID) this.warn("subagent-notification-origin-unavailable");
         if (!type.endsWith("changed")) s.synthetic.delete(inbox);
         return;
       }
       let r = inbox ? s.accepted.get(inbox) : undefined;
       if (!r && inbox && await this.scoped(e.session) && (!s.parent || s.fork)) {
-        r=await this.journal.lookup(e.session,inbox);
+        try { r=await this.journal.lookup(e.session,inbox); }
+        catch { this.warn("record-resume-unavailable"); return; }
         if(r) s.accepted.set(inbox,r);
       }
       if (r) {
-        if (type.endsWith("delivered")) s.delivered = union(s.delivered,[r]);
-        await this.emit(e,[r],"Input", { Delivery: d.delivery, Status: type.split(".").at(-1) });
+        // A persisted delivery can be replayed after restart. It proves an
+        // historical association, not that the input belongs to this execution.
+        // Use the atomic append result, rather than a separate check/read race.
+        const appended = await this.emit(e,[r],"Input", { Delivery: d.delivery, Status: type.split(".").at(-1) });
+        if (type.endsWith("delivered")) {
+          if (appended === 1) s.delivered = union(s.delivered,[r]);
+          else this.warn("delivery-not-new-or-unpersisted");
+        }
       }
       return;
     }
@@ -156,7 +170,12 @@ export class Recorder {
     if (type === "session.step.ended" || type === "session.step.failed") {
       if (!step) return;
       step.finish = str(d.finish); step.failed = type.endsWith("failed");
-      await this.emit(e,step.owners,"Step",{ Message: message, ...pick(d,["finish","rawFinish","cost","tokens","snapshot","files"]), ...(Array.isArray(d.files) ? { "File observation basis": "host Step file list; individual change actor and diff completeness not established" } : {}), Duration: e.created - step.started, Error: safe(d.error) }); return;
+      await this.emit(e,step.owners,"Step",{ Message: message, ...pick(d,["finish","rawFinish","cost","tokens","snapshot","files"]), ...(Array.isArray(d.files) ? { "File observation basis": "host Step file list; individual change actor and diff completeness not established" } : {}), Duration: e.created - step.started, Error: safe(d.error) });
+      if (Array.isArray(d.files) && d.files.length) {
+        const git = await observeGitChanges(this.location.projectDirectory);
+        await this.emit(e,step.owners,"Git",{ Message:message, ...git.fields },git.texts,"Timeline",":git");
+      }
+      return;
     }
     if (type.startsWith("session.execution.") && type !== "session.execution.started") {
       const terminal = s.latestStep && s.steps.get(s.latestStep);
