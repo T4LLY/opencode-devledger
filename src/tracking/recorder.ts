@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { readFile, lstat } from "node:fs/promises";
-import { isAbsolute } from "node:path";
+import { isAbsolute, relative } from "node:path";
 import type { ExecutionObservation, ObservationLocation, SessionInspector, ToolCatalog, VcsDiffReader } from "@t4lly/opencode-version-adapter";
 import type { Entry, Fields, RecordIdentity, Category } from "../schema/record.js";
 import { key } from "../schema/record.js";
@@ -8,6 +8,7 @@ import { eventFields, type HostEvent, toolInput, toolOutput, omitToolBody } from
 import { fileRef, list, obj, pick, safe, str, textValue } from "../normalizer/values.js";
 import { verification } from "../normalizer/verification.js";
 import { Journal } from "../storage/journal.js";
+import { resolveJournalRoot } from "../storage/project.js";
 import { observeGitChanges } from "../storage/git.js";
 import { ToolEvidence, classification } from "./tool-evidence.js";
 import { observeHostDiff } from "../storage/host-diff.js";
@@ -25,13 +26,20 @@ export class Recorder {
   private pendingHooks = new Map<string, ExecutionObservation[]>();
   private childrenWaiting = new Map<string, HostEvent[]>();
   private childHooksWaiting = new Map<string, ExecutionObservation[]>();
-  private journal: Journal;
+  private projectState?: { root: string; journal: Journal };
   private scope: Scope;
   private toolEvidence: ToolEvidence;
   constructor(private readonly location: ObservationLocation, inspector: SessionInspector, private readonly warn: (code: string) => void, catalog?: ToolCatalog, private readonly vcsDiff?: VcsDiffReader) {
     this.toolEvidence = new ToolEvidence(catalog);
-    this.journal = new Journal(location.projectDirectory, warn);
     this.scope = new Scope(location, inspector);
+  }
+  private async project() {
+    if (!this.projectState) {
+      const root = await resolveJournalRoot(this.location.directory, this.location.projectDirectory);
+      if (relative(root, this.location.projectDirectory) !== "") this.warn("journal-root-corrected");
+      this.projectState = { root, journal: new Journal(root, this.warn) };
+    }
+    return this.projectState;
   }
   private session(id: string) {
     let s = this.sessions.get(id); if (!s) { s = createSession(); this.sessions.set(id, s); } return s;
@@ -46,7 +54,7 @@ export class Recorder {
     if (!owners.length) { this.warn("unresolved-attribution"); return 0; }
     let appended = 0;
     for (const r of owners) {
-      try { if (await this.journal.write(r, { ...entry, fields: { ...entry.fields, ...related(owners) } })) appended++; }
+      try { if (await (await this.project()).journal.write(r, { ...entry, fields: { ...entry.fields, ...related(owners) } })) appended++; }
       catch { this.warn("journal-write-failed"); }
     }
     return appended;
@@ -80,7 +88,8 @@ export class Recorder {
     const fields = { ...eventFields(e), Delivery: item.delivery, "Observation coverage":"live observations only; downtime not replayed", "Input source": original === undefined ? "accepted; pre-hook original unavailable" : "accepted and hook-observed", Attachments: list(payload.files).map(fileRef), Agents: list(payload.agents).map(a => pick(a,["name","mention"])), Skills: list(payload.skills).map(a => pick(a,["name","id"])), Fork: s.fork };
     const texts = original !== undefined && original !== payload.text ? [original, payload.text] : [payload.text];
     try {
-      await this.journal.write(r, { id: e.id, section: "Prompt", fields: { ...fields, "Text order": texts.length === 2 ? ["hook-observed", "accepted"] : ["accepted"] }, texts }, true);
+      const project = await this.project();
+      await project.journal.write(r, { id: e.id, section: "Prompt", fields: { ...fields, "Session directory": this.location.directory, "Journal project root": project.root, "Text order": texts.length === 2 ? ["hook-observed", "accepted"] : ["accepted"] }, texts }, true);
       s.accepted.set(id, r);
     } catch { this.warn("journal-create-failed"); }
   }
@@ -136,7 +145,7 @@ export class Recorder {
       let r = inbox ? s.accepted.get(inbox) : undefined;
       let resumedFromDisk = false;
       if (!r && inbox && await this.scoped(e.session) && (!s.parent || s.fork)) {
-        try { r=await this.journal.lookup(e.session,inbox); }
+        try { r=await (await this.project()).journal.lookup(e.session,inbox); }
         catch { this.warn("record-resume-unavailable"); return; }
         if(r) { s.accepted.set(inbox,r); resumedFromDisk = true; }
       }
@@ -176,10 +185,11 @@ export class Recorder {
       if (!step) return;
       step.finish = str(d.finish); step.failed = type.endsWith("failed");
       await this.emit(e,step.owners,"Step",{ Message: message, ...pick(d,["finish","rawFinish","cost","tokens","snapshot","files"]), ...(Array.isArray(d.files) ? { "File observation basis": "host Step file list; individual change actor and diff completeness not established" } : {}), Duration: e.created - step.started, Error: safe(d.error) });
-      if (Array.isArray(d.files) && d.files.length) {
-        const git = await observeGitChanges(this.location.projectDirectory);
+      if (step.owners.length && Array.isArray(d.files) && d.files.length) {
+        const {root} = await this.project();
+        const git = await observeGitChanges(root);
         await this.emit(e,step.owners,"Git",{ Message:message, ...git.fields },git.texts,"Timeline",":git");
-        if (this.vcsDiff) {
+        if (this.vcsDiff && relative(root, this.location.projectDirectory) === "") {
           const diff = await observeHostDiff(this.vcsDiff,this.location,d.files,git.fields);
           await this.emit(e,step.owners,"File Modified",{ Message:message,...diff.fields },diff.texts,"Timeline",":host-vcs");
         }

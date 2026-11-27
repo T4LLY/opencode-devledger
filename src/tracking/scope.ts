@@ -1,5 +1,5 @@
 import { realpath } from "node:fs/promises";
-import { isAbsolute, relative, sep } from "node:path";
+import { isAbsolute, relative } from "node:path";
 import type { ObservationLocation, SessionInspector, SessionInfo } from "@t4lly/opencode-version-adapter";
 
 /** Bus subscriptions are global; a binding's directory is not the event's directory. */
@@ -7,12 +7,10 @@ export class Scope {
   constructor(private readonly location: ObservationLocation, private readonly inspector: SessionInspector) {}
 
   async matches(directory: string, workspaceID: string | undefined): Promise<boolean> {
-    if (!isAbsolute(directory) || !isAbsolute(this.location.directory) || !isAbsolute(this.location.projectDirectory) || workspaceID !== this.location.workspaceID) return false;
+    if (!isAbsolute(directory) || !isAbsolute(this.location.directory) || workspaceID !== this.location.workspaceID) return false;
     try {
-      const [scope, actual, root] = await Promise.all([realpath(this.location.directory), realpath(directory), realpath(this.location.projectDirectory)]);
-      if (scope !== actual) return false;
-      const rel = relative(root, scope);
-      return rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
+      const [scope, actual] = await Promise.all([realpath(this.location.directory), realpath(directory)]);
+      return relative(scope, actual) === "";
     } catch { return false; }
   }
 
