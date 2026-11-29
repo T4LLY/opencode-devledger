@@ -54,7 +54,7 @@ test("background delivery resumes original record without creating a synthetic p
   await f.text("background-step", "BACKGROUND_REPLY"); await f.finish("background-step");
   await f.rec.close();
   const r = await f.records(); assert.equal(r.names.length, 1);
-  const a = await r.get("a"); assert.match(a, /notice notice-1/); assert.match(a, /# Result[\s\S]*BACKGROUND_REPLY/);
+  const a = await r.get("a"); assert.match(a, /notice notice-1/); assert.equal(a.match(/BACKGROUND_REPLY/g)?.length,1);
   assert.doesNotMatch(a, /"message":"notice-1"/);
 });
 
@@ -66,7 +66,7 @@ test("queued background notification joins only after delivery; new input does n
   await f.rec.close(); const r = await f.records(); assert.equal(r.names.length, 2);
   const a = await r.get("a"), b = await r.get("b");
   assert.doesNotMatch(a, /B_BEFORE_DELIVERY/); assert.match(b, /B_BEFORE_DELIVERY/);
-  for (const value of [a, b]) { assert.match(value, /SHARED_AFTER_DELIVERY/); assert.match(value, /shared execution; not individual causality/); }
+  for (const value of [a, b]) { assert.match(value, /SHARED_AFTER_DELIVERY/); assert.equal(value.match(/SHARED_AFTER_DELIVERY/g)?.length,1); }
 });
 
 test("cancelled, unresolved and reused-child notifications never become user inputs or add stale owners", async t => {
@@ -78,6 +78,6 @@ test("cancelled, unresolved and reused-child notifications never become user inp
   await f.deliver("stale"); await f.step("after-reuse"); await f.text("after-reuse", "B_ONLY_AFTER_REUSE"); await f.finish("after-reuse");
   await f.rec.close(); const r = await f.records(); assert.equal(r.names.length, 2);
   const a = await r.get("a"), b = await r.get("b");
-  assert.match(a, /"cancelled"/); assert.doesNotMatch(a, /B_ONLY_AFTER_REUSE/); assert.match(b, /B_ONLY_AFTER_REUSE/);
+  assert.match(a, /notice cancelled/); assert.doesNotMatch(a, /B_ONLY_AFTER_REUSE/); assert.match(b, /B_ONLY_AFTER_REUSE/);
   assert.ok(f.warnings.includes("subagent-notification-origin-unavailable")); assert.ok(f.warnings.includes("subagent-origin-ambiguous"));
 });

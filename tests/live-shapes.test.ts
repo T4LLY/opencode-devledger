@@ -10,7 +10,7 @@ import type { SessionInfo } from "@t4lly/opencode-version-adapter";
 
 // Shapes from the 2.4.2 live probe; all IDs and text below are synthetic.
 // The probe does not contain an accepted prompt, so the initial delivery is a fixture.
-test("global bus location filter, tool failure excluded, usage and terminal order", async t => {
+test("global bus location filter, tool failure excluded, no usage metadata or duplicate terminal answer", async t => {
   const root = await mkdtemp(join(tmpdir(), "devledger-live-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   const a = join(root, "a"), b = join(root, "b");
@@ -44,8 +44,8 @@ test("global bus location filter, tool failure excluded, usage and terminal orde
   const dir=join(a,".journal"), [file]=(await readdir(dir)).filter(x=>x.endsWith(".md"));
   const text=await readFile(join(dir,file),"utf8");
   assert.doesNotMatch(text,/NOT_EXECUTED|UNKNOWN_ORIGIN/);
-  assert.match(text,/session total \(not additive\)/); assert.match(text,/"input":40/);
-  assert.match(text,/# Result[\s\S]*FINAL_TEXT/);
+  assert.doesNotMatch(text,/session total|"input":40|# Statistics|# Result/);
+  assert.equal(text.match(/FINAL_TEXT/g)?.length,1);
   assert.equal(warnings.filter(x=>x.includes("write-failed")).length,0);
 });
 
@@ -77,7 +77,7 @@ test("normal cleanup preserves observed partial text without manufacturing a res
   await rec.close();
   const dir=join(root,".journal"), [file]=(await readdir(dir)).filter(x=>x.endsWith(".md"));
   const text=await readFile(join(dir,file),"utf8");
-  assert.match(text,/partial text/);assert.match(text,/execution outcome not observed/);assert.doesNotMatch(text,/# Result|Execution status/);
+  assert.match(text,/partial text/);assert.match(text,/Assistant \(incomplete\)/);assert.doesNotMatch(text,/# Result|Execution status/);
 });
 
 test("a reused child with conflicting owners does not attach new child text to either prompt", async t => {

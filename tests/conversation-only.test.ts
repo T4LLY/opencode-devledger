@@ -48,10 +48,10 @@ test("large generic tool output, shell, diffs, permissions and reasoning never e
   await f.text("m","KEEP_PUBLIC");await f.end("m","tool-calls");await f.step("final");await f.text("final","KEEP_FINAL");await f.end("final");
   await f.send("session.execution.succeeded",{});await f.rec.close();
   const md=await f.get("a");
-  assert.match(md,/PROMPT_a/);assert.match(md,/KEEP_PUBLIC/);assert.match(md,/# Result[\s\S]*KEEP_FINAL/);
-  assert.match(md,/test-model/);assert.match(md,/"input":12/);
+  assert.match(md,/PROMPT_a/);assert.match(md,/KEEP_PUBLIC/);assert.equal(md.match(/KEEP_FINAL/g)?.length,1);
+  assert.doesNotMatch(md,/test-model|test-provider|"input":12|# Statistics|# Result|Event ID|devledger:frame|schema:|Bytes:/);
   assert.doesNotMatch(md,/NO_TOOL_BODY|NO_COMMAND|NO_PERMISSION|NO_COMPACTION|NO_REASONING|NO_FILE_LIST|NO_SNAPSHOT|## (Tool|Shell|MCP|Git|File Modified)/);
-  assert.ok(Buffer.byteLength(md)<12_000,"large excluded events must not grow the journal");
+  assert.ok(Buffer.byteLength(md)<500,"large excluded events must not grow the journal");
 });
 
 test("Subagent request and response are retained once across hook and host, distinct variants remain, and background acknowledgements are excluded",async t=>{
@@ -75,17 +75,17 @@ test("Subagent request and response are retained once across hook and host, dist
   await f.rec.close();const md=await f.get("a");
   assert.equal(md.match(/DELEGATED_TEXT/g)?.length,1);assert.equal(md.match(/SYNC_REPLY/g)?.length,1);
   for(const word of ["DISTINCT_REPLY","CHILD_PUBLIC_TEXT","BACKGROUND_REQUEST","BACKGROUND_NOTIFICATION"]) assert.match(md,new RegExp(word));
-  assert.match(md,/Direction: "Request"/);assert.match(md,/Direction: "Response"/);
+  assert.match(md,/Assistant → explore/);assert.match(md,/explore → Assistant/);
   assert.doesNotMatch(md,/NO_RUNNING_ACK|NO_SUBAGENT_INPUT_METADATA|NO_SUBAGENT_RESULT_METADATA|# Result/);
 });
 
-test("Step stop preserves the corresponding answer before later input and does not wait for execution success",async t=>{
+test("public answer is saved once before later input and does not wait for execution success",async t=>{
   const f=await fixture(t);
   await f.text("m","A_FINAL");await f.accept("b");await f.end("m");
   const a=await f.get("a"), b=await f.get("b");
-  assert.match(a,/# Result[\s\S]*A_FINAL/);assert.doesNotMatch(b,/A_FINAL/);
+  assert.equal(a.match(/A_FINAL/g)?.length,1);assert.doesNotMatch(b,/A_FINAL/);
   await f.deliver("b");await f.step("b-step");await f.text("b-step","B_FINAL");await f.end("b-step");await f.send("session.execution.succeeded",{});
-  await f.rec.close();assert.match(await f.get("b"),/# Result[\s\S]*B_FINAL/);
+  await f.rec.close();assert.equal((await f.get("b")).match(/B_FINAL/g)?.length,1);
 });
 
 test("only linked question forms and their answers are retained",async t=>{

@@ -9,8 +9,5 @@ export function localDate(timestamp: number): string {
 export const recordName = (r: RecordIdentity) => `${localDate(r.created)}-${identityHash(r)}.md`;
 export const key = (...parts: string[]) => JSON.stringify(parts);
 export type Fields = Record<string, unknown>;
-export type Section = "Prompt" | "Timeline" | "Result" | "Statistics";
-export type Category = "Assistant" | "Subagent" | "Question" | "Input" | "Step" | "Execution";
-export interface Entry {
-  id: string; section: Section; category?: Category; fields: Fields; texts?: readonly string[];
-}
+/** IDs are exclusively in-memory correlation keys, never serialized. */
+export interface Entry { id: string; at: number; speaker: string; texts: readonly string[] }

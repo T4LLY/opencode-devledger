@@ -5,7 +5,7 @@ export interface HostEvent { id: string; type: string; session: string; created:
 const supported = new Set([
   "session.created", "session.forked", "session.moved", "session.inbox.enqueued", "session.inbox.delivered", "session.inbox.cancelled", "session.inbox.delivery.changed",
   "session.execution.started", "session.execution.succeeded", "session.execution.failed", "session.execution.interrupted",
-  "session.usage.updated", "session.step.started", "session.step.ended", "session.step.failed", "session.text.delta", "session.text.ended",
+  "session.step.started", "session.step.ended", "session.step.failed", "session.text.delta", "session.text.ended",
   "session.tool.input.started", "session.tool.progress", "form.created", "form.replied", "form.cancelled", "session.tool.called", "session.tool.success",
 ]);
 export function event(raw: unknown): HostEvent | undefined {
@@ -17,7 +17,6 @@ export function event(raw: unknown): HostEvent | undefined {
   return { id, type, session, created: e.created, durable: pick(e.durable, ["aggregateID", "seq", "version"]), data,
     ...(directory !== undefined ? { location: { directory, workspaceID: str(location.workspaceID) } } : {}) };
 }
-export function eventFields(e: HostEvent): Fields { return { Source: "host-event", "Host event ID": e.id, Type: e.type, Session: e.session, "Observed host time": e.created, ...e.durable }; }
 /** Only tools that carry conversation are relevant to this recorder. */
 export function conversationTool(name: string): "Subagent" | "Question" | undefined {
   if (["subagent", "opencode.tool.subagent"].includes(name)) return "Subagent";

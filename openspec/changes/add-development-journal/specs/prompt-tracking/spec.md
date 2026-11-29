@@ -9,7 +9,7 @@
 
 #### Scenario: Cancelled queued input
 - **WHEN** 受理済み入力が配送される前に取り消される
-- **THEN** 該当記録にキャンセルを残す
+- **THEN** 入力本文は維持し、配送状態は保存しない
 - **AND** 実行済みとは扱わない
 
 #### Scenario: Failed acceptance
@@ -30,12 +30,12 @@ Session、Message、Step、Call等の関連付けを使い、並列実行と配�
 
 #### Scenario: Shared steer execution
 - **WHEN** BとCが同じStepへ配送され操作が共有される
-- **THEN** 観測できた関連Message IDと共有イベントの識別子を保持する
+- **THEN** メモリ内で観測できた起動元を保持し、各記録に会話を関連付ける
 - **AND** 単独の因果帰属を主張しない
 
 #### Scenario: Unresolved event
 - **WHEN** イベントの帰属を確定できない
-- **THEN** 関連が確かな場合は不明を明示する
+- **THEN** 本文を推測して追加せず、必要に応じ警告する
 - **AND** 無関係な記録へ混入させない
 
 ### Requirement: Attempts and branches
@@ -43,30 +43,30 @@ Session、Message、Step、Call等の関連付けを使い、並列実行と配�
 
 #### Scenario: Retry of same prompt
 - **WHEN** 同一Message IDに対する再試行を観測する
-- **THEN** 取得した会話を既存記録に追記し、観測されたStep・Message IDで区別する。専用の再試行ログは生成しない
+- **THEN** 同一Recorderが作成した記録にだけ取得した会話を追記し、Step・Message IDはメモリ内で区別する。専用の再試行ログは生成しない
 
 #### Scenario: New message in branch
 - **WHEN** 編集または分岐により新しいユーザーMessage IDを観測する
 - **THEN** 別記録を生成する
-- **AND** 観測できた分岐元を保持する
+- **AND** 分岐元は関連付けのためにのみ利用する
 
 #### Scenario: Resume known record
-- **WHEN** セッション再開時に既存記録との対応が証明できる
-- **THEN** 既存記録へ追記する
+- **WHEN** 同一Recorder内で配送が観測され起動元記録との対応が証明できる
+- **THEN** 起動元記録へ追記する。再起動前・他Recorderのファイルには追記しない
 
-### Requirement: Execution outcome and result
-正常終了、失敗、中断を観測された状態として記録しなければならない（SHALL）。正常なStepの `finish: stop` に対応する公開文章を最終回答候補として区別し、Execution終了状態とは別に記録する。識別できない場合はその旨を記録する。
+### Requirement: Public response preservation
+AIの公開された文章を、途中説明と最終回答に分けず一度だけ保存しなければならない（SHALL）。Execution状態の記録、Resultへの複製、最終回答の意味的な判定は行わない。
 
-#### Scenario: Normal terminal response
-- **WHEN** 失敗していないStepの `finish: stop` と対応する公開文章が観測される
-- **THEN** 後続のStepやExecutionの終了を待たず、そのStepの起動元の記録で原文を最終回答候補として取得可能にする
-- **AND** 意味的に最終回答であることやExecutionの成功を保証しない
+#### Scenario: Normal response
+- **WHEN** 対応する公開文章が確定する
+- **THEN** 後続StepやExecutionの終了を待たず起動元に原文を保存する
+- **AND** 正常停止や終了通知で同じ原文を再保存しない
 
 #### Scenario: Execution fails
 - **WHEN** 失敗または中断イベントが到着する
-- **THEN** 対応する状態を保存する
-- **AND** 正常終了や存在しない回答を生成しない
+- **THEN** 観測済みの未確定文章があれば未完了と区別して保存する
+- **AND** 存在しない回答や実行結果を生成しない
 
 #### Scenario: No terminal text
 - **WHEN** 正常終了するが対応する公開テキストがない
-- **THEN** 最終回答を取得不能として記録する
+- **THEN** 追加の回答や状態ログを生成しない

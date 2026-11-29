@@ -33,7 +33,7 @@ for (const repository of [false, true]) {
     let n=0;
     async function send(sessionID:string, type:string, data:Record<string,unknown>, directory?:string) {
       const e=event({id:`shared-${++n}`,created:Date.now(),type,...(directory?{location:{directory}}:{}),data:{sessionID,...data}});
-      assert.ok(e); for (const rec of recorders) await rec.host(e);
+      if (e) for (const rec of recorders) await rec.host(e);
     }
     // A wrong envelope must not create a record for B under A.
     await send("b","session.inbox.enqueued",{inboxID:"wrong",item:{type:"user",payload:{text:"WRONG_DIRECTORY"}}},a);
@@ -55,9 +55,8 @@ for (const repository of [false, true]) {
       assert.equal(names.length,1);
       const md=await readFile(join(journal,names[0]),"utf8");
       assert.match(md,new RegExp(`${name}_PROMPT`));
-      assert.match(md,new RegExp(`# Result[\\s\\S]*${name}_FINAL`));
-      assert.match(md,/Journal project root/);
-      assert.match(md,/Session directory/);
+      assert.equal(md.match(new RegExp(`${name}_FINAL`,"g"))?.length,1);
+      assert.doesNotMatch(md,/Journal project root|Session directory|# Result|# Statistics/);
       assert.doesNotMatch(md,new RegExp(`${other}_PROMPT|${other}_FINAL|${other}_AFTER|WRONG_DIRECTORY|WRONG_HOST_SCOPE`));
       if(repository) assert.doesNotMatch(md,new RegExp(`${name}_AFTER|tracked.txt`));
     }

@@ -36,28 +36,22 @@ async function fixture(t: { after(fn: () => Promise<void>): void }) {
   return { warnings, recorder, make, accepted, delivery, answer, path, content };
 }
 
-test("restart with explicit new delivery resumes the existing record; historical replay cannot activate it", async t => {
+test("restart never claims old records or replays their deliveries; new prompts remain independent", async t => {
   const f = await fixture(t);
   const original = f.recorder(), a = f.accepted("a"), delivered = f.delivery("a");
   await original.host(a); await original.host(delivered); await f.answer(original, "m1", "BEFORE_RESTART"); await original.close();
   const before = await f.content("a");
   const restarted = f.recorder();
-  // Replay acceptance and delivery before any new sequence is observed. The
-  // in-memory seen set is empty, but the durable event IDs already exist.
   await restarted.host(a); await restarted.host(delivered);
-  await restarted.host(f.accepted("b")); await restarted.host(f.delivery("b"));
-  await f.answer(restarted, "m2", "ONLY_B");
+  await restarted.host(f.delivery("a")); await f.answer(restarted, "m2", "NO_OLD_APPEND");
   assert.equal(await f.content("a"), before);
-  assert.match(await f.content("b"), /ONLY_B/);
-  assert.ok(f.warnings.includes("delivery-not-new-or-unpersisted"));
-  await restarted.close();
-  const again = f.recorder();
-  // A fresh delivery carries the same user message ID but a new host event ID.
-  // No new prompt or acceptance is needed to find the existing Markdown.
-  await again.host(f.delivery("a")); await f.answer(again, "m3", "RESUMED_A"); await again.close();
-  const after = await f.content("a");
-  assert.ok(after.startsWith(before)); assert.match(after, /RESUMED_A/); assert.match(after, /existing journal resumed; downtime events not replayed/);
-  assert.doesNotMatch(await f.content("b"), /RESUMED_A/);
+  await restarted.host(f.accepted("b")); await restarted.host(f.delivery("b"));
+  await f.answer(restarted,"m3","ONLY_B");
+  assert.match(await f.content("b"),/ONLY_B/);
+  assert.doesNotMatch(await f.content("b"),/NO_OLD_APPEND|BEFORE_RESTART/);
+  assert.equal(await f.content("a"),before);
+  assert.ok(f.warnings.includes("existing-journal-not-resumed"));
+  assert.ok(f.warnings.includes("record-resume-unavailable"));
 });
 
 test("restart without a new delivery never infers owners; corrupt records remain unchanged", async t => {

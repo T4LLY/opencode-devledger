@@ -1,19 +1,15 @@
 ## ADDED Requirements
 
 ### Requirement: Stable record identity
-Markdownファイルは受付時のローカル日付とSession ID・Message IDから生成したSHA-256先頭16桁を用いた `YYYY-MM-DD-<hash>.md` の名前を持たなければならない（SHALL）。完全なIDとスキーマバージョンを保持する。
+Markdownファイルは受付時のローカル日付とSession ID・Message IDから生成したSHA-256先頭16桁を用いた `YYYY-MM-DD-<hash>.md` の名前を持たなければならない（SHALL）。完全なIDはメモリ内でのみ使用する。
 
-#### Scenario: Identity collision
-- **WHEN** 同じ名前のファイルが存在し完全なIDが異なる
-- **THEN** 既存ファイルを上書きしない
-- **AND** 衝突を警告する
-
-#### Scenario: Same record on resume
-- **WHEN** 完全なIDが一致する既存記録を再開する
-- **THEN** 既存記録を使用し別名で重複生成しない
+#### Scenario: Existing record or hash collision
+- **WHEN** 同一ハッシュのファイルが既に存在する（日付が異なる場合を含む）
+- **THEN** 既存ファイルを上書きせず、新しい記録として作成しない
+- **AND** 既存記録と衝突を区別できない場合は安全側で停止して警告する
 
 ### Requirement: Standard Markdown structure
-正本はUTF-8のMarkdownとし、YAML Front Matterと `Prompt`、`Timeline`、`Result`、`Statistics` のH1見出しを使用しなければならない（SHALL）。TimelineのH2はAssistant、Subagent、Questionと関連付けに必要なInputに限定し、本文メタデータ・原文ブロックとして格納する。既存schema 1のフレーム形式は維持する。
+正本はUTF-8のMarkdownとし、H1の受付日、各発言の日時（ISO 8601 UTC）・発言者のH2、原文の可変長コードフェンスだけを使用しなければならない（SHALL）。YAML、フレーム、統計、識別子、バイト数、独立した永続索引を保存しない。
 
 #### Scenario: External Markdown headings
 - **WHEN** 入力本文に # Result や ## Shell が含まれる
@@ -21,32 +17,33 @@ Markdownファイルは受付時のローカル日付とSession ID・Message ID�
 
 #### Scenario: Binary attachment
 - **WHEN** 入力に画像やバイナリが含まれる
-- **THEN** 取得可能なメタデータと参照のみを記録する
+- **THEN** 会話本文以外の添付メタデータやバイナリは記録しない
 
 ### Requirement: Verbatim text preservation
-取得した対象文字列は要約、翻訳、改変、無断切詰めを行わず保存しなければならない（SHALL）。可変長コードフェンスとUTF-8バイト長により境界を表し、フェンス用に追加した改行を原文と区別する。
+取得した対象文字列は要約、翻訳、改変、無断切詰めを行わず保存しなければならない（SHALL）。可変長コードフェンスで境界を表す。固定の区切り改行を付加し、CLIの正規化による完全なバイト復元は保証しない。
 
 #### Scenario: Nested fences
 - **WHEN** 本文に長いチルダフェンスやバッククォート列が存在する
 - **THEN** 本文が記録構造から逸脱しない
-- **AND** ディスクに保存された原文のUTF-8バイトが元文字列と一致する
+- **AND** フェンス内に保存された原文のUTF-8バイトが元文字列と一致する
 
 #### Scenario: Line endings
 - **WHEN** LF、CRLF、末尾改行なし、日本語を含む入力を保存する
 - **THEN** それぞれの改行と文字列を改変せず保持する
 
 ### Requirement: Append-only history
-観測済みイベントは実行完了前から順次記録しなければならない（SHALL）。完了後の追記に備え同名セクションの再出現を許容し、既存の正常な履歴を置換しない。
+同じRecorderが作成した記録への観測済み会話は実行完了前から順次記録しなければならない（SHALL）。既存の正常な履歴を置換しない。
 
 #### Scenario: Early observations
 - **WHEN** 実行中に公開文章や対象会話が観測される
 - **THEN** 最終回答を待たずに観測済み情報を保存する
 
 #### Scenario: Late background update
-- **WHEN** ResultとStatisticsを書いた後に関連Jobが完了する
-- **THEN** 新たなTimelineと必要な状態更新を追記する
-- **AND** 過去の結果と統計を保持する
+- **WHEN** 同一Recorder内で親の実行終了後に関連Jobが完了する
+- **THEN** 起動元に新たな会話を追記する
+- **AND** 過去の会話を変更しない
 
 #### Scenario: Existing detailed journal
-- **WHEN** 詳細観測版で生成したschema 1の正常な履歴を再開する
-- **THEN** 過去の記録を変換・削除せず、縮小した記録対象だけを追記する
+- **WHEN** 詳細観測版で生成したschema 1の履歴が既に存在する
+- **THEN** 過去の記録を変換・削除・追記しない
+- **AND** 新規入力に限り簡素な形式の記録を作成する

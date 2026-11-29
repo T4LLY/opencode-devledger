@@ -1,17 +1,21 @@
-import { randomUUID } from "node:crypto";
 import { relative } from "node:path";
 import type { ExecutionObservation, ObservationLocation, SessionInspector } from "@t4lly/opencode-version-adapter";
-import type { Entry, Fields, RecordIdentity, Category } from "../schema/record.js";
+import type { Entry, RecordIdentity } from "../schema/record.js";
 import { digest, key } from "../schema/record.js";
-import { eventFields, type HostEvent, conversationTool, conversationObservation, responseTexts } from "../normalizer/events.js";
-import { fileRef, list, obj, pick, safe, str } from "../normalizer/values.js";
+import { type HostEvent, conversationTool, conversationObservation, responseTexts } from "../normalizer/events.js";
+import { obj, pick, str, questionTexts, answerTexts } from "../normalizer/values.js";
 import { Journal } from "../storage/journal.js";
 import { resolveJournalRoot } from "../storage/project.js";
 import { Scope } from "./scope.js";
 import { callKey, createSession, executionOwners, union, type Owners, type SessionState, type CallState } from "./associations.js";
 
-const hookID = () => `hook:${randomUUID()}`;
-function related(owners: Owners): Fields { return { "Related messages": owners.map(r => ({ session: r.session, message: r.message })), Attribution: owners.length > 1 ? "shared execution; not individual causality" : "observed association" }; }
+function agentName(value: unknown): string {
+  const name = typeof value === "string" ? value.trim().replace(/[^\p{L}\p{N}_.:-]+/gu, "_") : "";
+  return name || "Subagent";
+}
+function speaker(s: SessionState, agent?: string): string {
+  return s.parent && !s.fork ? agent ? `Subagent (${agentName(agent)})` : "Subagent" : "Assistant";
+}
 
 export class Recorder {
   private sessions = new Map<string, SessionState>();
@@ -29,7 +33,7 @@ export class Recorder {
     if (!this.projectState) {
       const root = await resolveJournalRoot(this.location.directory, this.location.projectDirectory);
       if (relative(root, this.location.projectDirectory) !== "") this.warn("journal-root-corrected");
-      this.projectState = { root, journal: new Journal(root, this.warn) };
+      this.projectState = { root, journal: new Journal(root) };
     }
     return this.projectState;
   }
@@ -43,16 +47,15 @@ export class Recorder {
     return true;
   }
   private async write(owners: Owners, entry: Entry) {
-    if (!owners.length) { this.warn("unresolved-attribution"); return 0; }
-    let appended = 0;
+    if (!entry.texts.length) return;
+    if (!owners.length) { this.warn("unresolved-attribution"); return; }
     for (const r of owners) {
-      try { if (await (await this.project()).journal.write(r, { ...entry, fields: { ...entry.fields, ...related(owners) } })) appended++; }
+      try { await (await this.project()).journal.write(r, entry); }
       catch { this.warn("journal-write-failed"); }
     }
-    return appended;
   }
-  private async emit(e: HostEvent, owners: Owners, category: Category, fields: Fields = {}, texts: string[] = [], section: Entry["section"] = "Timeline", suffix = "") {
-    return this.write(owners, { id: e.id + suffix, section, ...(section === "Timeline" ? { category } : {}), fields: { ...eventFields(e), ...fields }, texts });
+  private async emit(e: HostEvent, owners: Owners, speaker: string, texts: string[], suffix = "") {
+    return this.write(owners, { id: e.id + suffix, at: e.created, speaker, texts });
   }
   private notificationOwners(parent: string, childID: string | undefined): Owners {
     const child = childID ? this.sessions.get(childID) : undefined;
@@ -68,7 +71,7 @@ export class Recorder {
       const targets = this.notificationOwners(e.session, childID);
       s.synthetic.set(id, targets.length ? childID : undefined);
       if (targets.length) {
-        await this.emit(e, targets, "Subagent", { Child: childID, State: metadata.state, Agent: metadata.agent, Direction:"Notification", "Notification ID": id }, typeof payload.text === "string" ? [payload.text] : []);
+        await this.emit(e, targets, `${agentName(metadata.agent)} → Assistant`, typeof payload.text === "string" ? [payload.text] : []);
       } else if (metadata.source === "subagent") this.warn("subagent-notification-origin-unavailable");
       return;
     }
@@ -77,11 +80,15 @@ export class Recorder {
     if (s.parent && !s.fork) { this.prompts.delete(key(e.session,id)); return; } // internal child prompt, not a new user record
     const r: RecordIdentity = { session: e.session, message: id, created: e.created };
     const original = this.prompts.get(key(e.session,id)); this.prompts.delete(key(e.session,id));
-    const fields = { ...eventFields(e), Delivery: item.delivery, "Observation coverage":"live observations only; downtime not replayed", "Input source": original === undefined ? "accepted; pre-hook original unavailable" : "accepted and hook-observed", Attachments: list(payload.files).map(fileRef), Agents: list(payload.agents).map(a => pick(a,["name","mention"])), Fork: s.fork };
-    const texts = original !== undefined && original !== payload.text ? [original, payload.text] : [payload.text];
+    // Repeated acceptance in this recorder cannot claim a new record.
+    if (s.accepted.has(id)) return;
     try {
-      const project = await this.project();
-      await project.journal.write(r, { id: e.id, section: "Prompt", fields: { ...fields, "Session directory": this.location.directory, "Journal project root": project.root, "Text order": texts.length === 2 ? ["hook-observed", "accepted"] : ["accepted"] }, texts }, true);
+      const journal = (await this.project()).journal;
+      const changed = original !== undefined && original !== payload.text;
+      if (!await journal.write(r, { id: e.id, at: e.created, speaker: "User", texts: [changed ? original : payload.text] }, true)) {
+        this.warn("existing-journal-not-resumed"); return;
+      }
+      if (changed) await journal.write(r, { id: `${e.id}:accepted`, at: e.created, speaker: "User (accepted)", texts: [payload.text] });
       s.accepted.set(id, r);
     } catch { this.warn("journal-create-failed"); }
   }
@@ -95,7 +102,7 @@ export class Recorder {
         this.warn("session-moved-attribution-unavailable");
         return;
       }
-      // Location-less usage updates are global too; require verified session ownership.
+      // Location-less events are global too; require verified session ownership.
       if (e.location && !await this.scope.event(e.session, e.location)) return;
       if (!e.location && !await this.scoped(e.session)) return;
       this.seen.add(e.id);
@@ -124,75 +131,39 @@ export class Recorder {
         // Recheck at delivery: a child may have been reused or invalidated
         // since enqueue. Never infer an origin from the current prompt.
         const targets = this.notificationOwners(e.session, childID);
-        if (targets.length) {
-          const appended = await this.emit(e, targets, "Subagent", { Child: childID, "Notification ID": inbox, Delivery: d.delivery, Status: type.split(".").at(-1) });
-          if (type.endsWith("delivered")) {
-            if (appended === targets.length) s.delivered = union(s.delivered, targets);
-            else this.warn("delivery-not-new-or-unpersisted");
-          }
-        } else if (childID) this.warn("subagent-notification-origin-unavailable");
+        if (targets.length && type.endsWith("delivered")) s.delivered = union(s.delivered, targets);
+        else if (childID && !targets.length) this.warn("subagent-notification-origin-unavailable");
         if (!type.endsWith("changed")) s.synthetic.delete(inbox);
         return;
       }
-      let r = inbox ? s.accepted.get(inbox) : undefined;
-      let resumedFromDisk = false;
-      if (!r && inbox && await this.scoped(e.session) && (!s.parent || s.fork)) {
-        try { r=await (await this.project()).journal.lookup(e.session,inbox); }
-        catch { this.warn("record-resume-unavailable"); return; }
-        if(r) { s.accepted.set(inbox,r); resumedFromDisk = true; }
-      }
-      if (r) {
-        // A persisted delivery can be replayed after restart. It proves an
-        // historical association, not that the input belongs to this execution.
-        // Use the atomic append result, rather than a separate check/read race.
-        const appended = await this.emit(e,[r],"Input", { Delivery: d.delivery, Status: type.split(".").at(-1), "Observation coverage":resumedFromDisk ? "existing journal resumed; downtime events not replayed" : "live observations only; downtime events not replayed" });
-        if (type.endsWith("delivered")) {
-          if (appended === 1) s.delivered = union(s.delivered,[r]);
-          else this.warn("delivery-not-new-or-unpersisted");
-        }
-      }
+      const r = inbox ? s.accepted.get(inbox) : undefined;
+      if (r && type.endsWith("delivered")) s.delivered = union(s.delivered,[r]);
+      else if (r && type.endsWith("cancelled")) s.accepted.delete(inbox!);
+      else if (!r && type.endsWith("delivered") && (!s.parent || s.fork)) this.warn("record-resume-unavailable");
       return;
     }
-    if (type === "session.execution.started") {
-      s.latestStep = undefined; s.executionStarted = e.created;
-      return;
-    }
+    if (type === "session.execution.started") return;
     if (type === "session.step.started" && message) {
       if (!owners.length) { if (s.accepted.size || s.parent) this.warn("step-origin-unavailable"); return; }
-      s.steps.set(message,{ owners, started: typeof d.started === "number" ? d.started : e.created, texts: new Map(), pending: new Map(), model: pick(d,["agent","model"]) }); s.latestStep = message;
+      s.steps.set(message,{ owners, pending: new Map(), completed: new Set(), agent: str(d.agent) });
       const pending = this.pendingHooks.get(key(e.session,message)) ?? []; this.pendingHooks.delete(key(e.session,message));
       for (const observation of pending) await this.hook(observation);
       return;
     }
     if (type === "session.text.delta" && step && typeof d.delta === "string" && typeof d.ordinal === "number") {
-      step.pending.set(d.ordinal,(step.pending.get(d.ordinal) ?? "") + d.delta); return;
-    }
-    if (type === "session.text.ended" && step && typeof d.text === "string" && typeof d.ordinal === "number") {
-      step.pending.delete(d.ordinal); step.texts.set(d.ordinal,d.text);
-      await this.emit(e,step.owners,s.parent && !s.fork ? "Subagent" : "Assistant",{ Message: message, Ordinal: d.ordinal, Completeness: "ended", ...(s.parent && !s.fork ? { Direction:"Response", Parent:s.parent } : {}) },[d.text]); return;
-    }
-    if (type === "session.step.ended" || type === "session.step.failed") {
-      if (!step) return;
-      step.finish = str(d.finish); step.failed = type.endsWith("failed");
-      const texts = !step.failed && step.finish === "stop" ? [...step.texts].sort(([a],[b])=>a-b).map(([,text])=>text) : [];
-      // A later Step may start before Execution termination. Preserve the
-      // candidate with this Step's frozen owners, not the latest input.
-      if (texts.length && (!s.parent || s.fork)) await this.emit(e,step.owners,"Assistant",{ Classification:"terminal-response-candidate (Step stop; execution outcome separate)", Message:message },texts,"Result",":result");
-      await this.emit(e,step.owners,"Step",{ Message:message, ...step.model, ...pick(d,["finish","cost","tokens"]), Duration:e.created-step.started, ...(step.failed ? { Status:"failed" } : {}) },[],"Statistics");
+      if (!step.completed.has(d.ordinal)) step.pending.set(d.ordinal,(step.pending.get(d.ordinal) ?? "") + d.delta);
       return;
     }
-    if (type.startsWith("session.execution.") && type !== "session.execution.started") {
-      const terminal = s.latestStep && s.steps.get(s.latestStep);
-      const outcome = type.split(".").at(-1);
-      const targets = union(owners,terminal ? terminal.owners : []);
-      for (const [mid, st] of s.steps) {
-        if (!st.pending.size) continue;
-        for (const [ordinal, text] of st.pending) await this.emit(e,st.owners,s.parent && !s.fork ? "Subagent" : "Assistant",{ Message: mid, Ordinal: ordinal, Completeness: "incomplete", ...(s.parent && !s.fork ? { Direction:"Response", Parent:s.parent } : {}) },[text],"Timeline",`:partial:${mid}:${ordinal}`);
-        st.pending.clear();
-      }
-      if (outcome === "succeeded" && (!s.parent || s.fork) && (!terminal || terminal.failed || terminal.finish !== "stop" || !terminal.texts.size) && targets.length) await this.emit(e,targets,"Assistant",{Classification:"unavailable"},[],"Result",":result-unavailable");
-      if (targets.length) await this.emit(e,targets,"Execution",{ "Execution status": outcome, Duration: s.executionStarted === undefined ? undefined : e.created - s.executionStarted },[],"Statistics");
-      s.delivered = []; s.latestStep = undefined; s.executionStarted = undefined;
+    if (type === "session.text.ended" && step && typeof d.text === "string" && typeof d.ordinal === "number") {
+      if (step.completed.has(d.ordinal)) return;
+      step.pending.delete(d.ordinal); step.completed.add(d.ordinal);
+      // Public text is recorded once; no separate final-response copy or statistics.
+      await this.emit(e,step.owners,speaker(s,step.agent),[d.text]); return;
+    }
+    if (type === "session.step.ended" || type === "session.step.failed") return;
+    if (type.startsWith("session.execution.")) {
+      await this.flushPending(e.session,s,e.created);
+      s.delivered = [];
       return;
     }
     if (type === "session.tool.input.started" && step && call && typeof d.name === "string") {
@@ -205,40 +176,41 @@ export class Recorder {
     if (type.startsWith("session.tool.") && call && message) {
       const c=s.calls.get(callKey(message,call));
       if (!c || conversationTool(c.name) !== "Subagent") return;
-      if (type === "session.tool.called") await this.subagentRequest(c,call,d.input,eventFields(e));
+      if (type === "session.tool.called") await this.subagentRequest(c,call,d.input,e.created);
       if (type === "session.tool.progress" || type === "session.tool.success") {
         const meta=obj(d.metadata);
         await this.bindChild(str(meta.sessionID),e.session,c.owners);
-        if (type === "session.tool.success" && meta.status !== "running" && !(c.backgroundReturn && meta.status === undefined)) await this.subagentResponse(c,call,responseTexts(d.content),eventFields(e));
+        if (type === "session.tool.success" && meta.status !== "running" && !(c.backgroundReturn && meta.status === undefined)) await this.subagentResponse(c,call,responseTexts(d.content),e.created);
       }
       return;
     }
     if (type === "form.created") {
       const form=obj(d.form), metadata=obj(form.metadata), tool=obj(metadata.tool), mid=str(tool.messageID), cid=str(tool.id), fid=str(form.id);
-      const target=mid&&cid?s.calls.get(callKey(mid,cid))?.owners:undefined;
+      const questionCall=mid&&cid?s.calls.get(callKey(mid,cid)):undefined;
+      const target=questionCall && conversationTool(questionCall.name)==="Question" ? questionCall.owners : undefined;
       // Only known question forms; never record independent credential forms.
-      if(metadata.kind==="question"&&fid&&target?.length) { s.questions.set(fid,target); await this.emit(e,target,"Question",{ ID:fid, Title:form.title, Fields:safe(form.fields) }); }
+      if(metadata.kind==="question"&&fid&&target?.length) {
+        s.questions.set(fid,target);
+        await this.emit(e,target,"Assistant → User",questionTexts(form));
+      }
       return;
     }
     if (type === "form.replied" || type === "form.cancelled") {
       const fid=str(d.id), target=fid?s.questions.get(fid):undefined;
-      if(target?.length) await this.emit(e,target,"Question",{ ID:fid, Status:type.endsWith("replied")?"answered":"cancelled", Answer:safe(d.answer) });
-      return;
-    }
-    if (type === "session.usage.updated") {
-      // These are host Session totals, not additional per-Step or per-Prompt usage.
-      if (owners.length) await this.emit(e,owners,"Step",{ "Usage scope":"session total (not additive)", ...pick(d,["cost","tokens"]) },[],"Statistics");
+      if(target?.length && type.endsWith("replied")) await this.emit(e,target,"User → Assistant",answerTexts(d.answer));
+      if (fid) s.questions.delete(fid);
       return;
     }
   }
-  private async subagentRequest(c: CallState, call: string, input: unknown, observation: Fields) {
+  private async subagentRequest(c: CallState, call: string, input: unknown, at: number) {
     const value=obj(input), prompt=str(value.prompt);
+    c.agent ??= str(value.agent);
     if (prompt === undefined) return;
-    await this.write(c.owners,{id:`subagent:request:${key(c.session,c.message,call,digest(prompt))}`,section:"Timeline",category:"Subagent",fields:{...observation,Session:c.session,Message:c.message,Call:call,Direction:"Request",...pick(value,["agent","model"])},texts:[prompt]});
+    await this.write(c.owners,{id:`subagent:request:${key(c.session,c.message,call,digest(prompt))}`,at,speaker:`Assistant → ${agentName(c.agent)}`,texts:[prompt]});
   }
-  private async subagentResponse(c: CallState, call: string, texts: string[], observation: Fields) {
+  private async subagentResponse(c: CallState, call: string, texts: string[], at: number) {
     if (!texts.length) return;
-    await this.write(c.owners,{id:`subagent:response:${key(c.session,c.message,call,digest(JSON.stringify(texts)))}`,section:"Timeline",category:"Subagent",fields:{...observation,Session:c.session,Message:c.message,Call:call,Direction:"Response",Completeness:"observed return text"},texts});
+    await this.write(c.owners,{id:`subagent:response:${key(c.session,c.message,call,digest(JSON.stringify(texts)))}`,at,speaker:`${agentName(c.agent)} → Assistant`,texts});
   }
   private async bindChild(id: string | undefined, parent: string, owners: Owners) {
     if (!id || !owners.length) return;
@@ -271,24 +243,27 @@ export class Recorder {
     if (!c && !step) { const k=key(o.sessionID,o.messageID), waiting=this.pendingHooks.get(k)??[]; waiting.push(o); this.pendingHooks.set(k,waiting); return; }
     if (!c && step) { c={ owners:step.owners,name:o.tool,message:o.messageID,session:o.sessionID }; s.calls.set(ck,c); }
     if (!c || c.name!==o.tool || conversationTool(o.tool)!=="Subagent") return;
-    const observation={Source:"tool-hook", "Observed at":new Date().toISOString()};
-    await this.subagentRequest(c,o.callID,o.input,observation);
+    const at=Date.now();
+    await this.subagentRequest(c,o.callID,o.input,at);
     if (o.kind === "tool.completed") {
       const result=obj(o.result), output=obj(result.output), meta=obj(result.metadata);
       await this.bindChild(str(output.sessionID)??str(meta.sessionID),o.sessionID,c.owners);
       if (output.status === "running" || meta.status === "running") c.backgroundReturn = true;
-      else await this.subagentResponse(c,o.callID,responseTexts(result.content ?? result.output),observation);
+      else await this.subagentResponse(c,o.callID,responseTexts(result.content ?? result.output),at);
+    }
+  }
+  private async flushPending(session: string, state: SessionState, at: number) {
+    for (const [message, step] of state.steps) {
+      for (const [ordinal, text] of step.pending) {
+        await this.write(step.owners,{ id:`partial:${key(session,message,String(ordinal))}`, at, speaker:`${speaker(state,step.agent)} (incomplete)`, texts:[text] });
+      }
+      step.pending.clear();
     }
   }
   async close() {
     for (const [session, state] of this.sessions) {
       if (state.invalidated || state.childAmbiguous) continue;
-      for (const [message, step] of state.steps) {
-        for (const [ordinal, text] of step.pending) {
-          await this.write(step.owners,{ id:hookID(), section:"Timeline", category:state.parent && !state.fork ? "Subagent" : "Assistant", fields:{Source:"lifecycle-cleanup", Session:session, Message:message, Ordinal:ordinal, Completeness:"incomplete; execution outcome not observed", ...(state.parent && !state.fork ? { Direction:"Response", Parent:state.parent } : {}) }, texts:[text] });
-        }
-        step.pending.clear();
-      }
+      await this.flushPending(session,state,Date.now());
     }
     if(this.pendingHooks.size || this.childrenWaiting.size || this.childHooksWaiting.size) this.warn("unresolved-observations-at-shutdown");
     this.pendingHooks.clear(); this.childrenWaiting.clear(); this.childHooksWaiting.clear(); this.prompts.clear();

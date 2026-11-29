@@ -41,20 +41,16 @@
 
 #### Scenario: User question and answer
 - **WHEN** 起動元と関連付けられる質問Formとその回答を観測する
-- **THEN** 質問と回答を会話として保存する
+- **THEN** 質問の表示文と観測された回答値を会話として保存する
 - **AND** 独立した認証Formや権限確認は保存しない
 
-### Requirement: Lightweight conversation metadata
-会話に対応する日時、識別子、モデル・Agent、使用量、経過時間、配送・終了状態は観測できた範囲で保持しなければならない（SHALL）。一般Toolの操作監査や検証成功判定は提供しない。
+### Requirement: Minimal conversation representation
+保存内容は日時、発言者、観測された会話本文に限定しなければならない（SHALL）。識別子は関連付け・重複排除のためメモリ内でのみ使用する。モデル、トークン使用量、費用、経過時間、配送・実行状態、フレーム、本文バイト長、添付メタデータは保存しない。
 
 #### Scenario: Step and session usage
-- **WHEN** Stepのモデルと使用量、Sessionの累積使用量を観測する
-- **THEN** StepとSession累積の観測範囲を区別する
-- **AND** 累積値をStep使用量へ加算しない
-
-#### Scenario: Missing metrics
-- **WHEN** モデル、使用量、経過時間が取得できない
-- **THEN** 存在しない値を推測・捏造しない
+- **WHEN** Stepのモデルと使用量、Sessionの累積使用量や終了状態を観測する
+- **THEN** これらの情報をMarkdownへ出力しない
+- **AND** 公開された会話の記録だけを維持する
 
 #### Scenario: Assistant reports a file edit
 - **WHEN** AIが公開文章に操作結果や検証成功を記載する

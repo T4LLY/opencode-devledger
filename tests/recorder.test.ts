@@ -43,7 +43,7 @@ test("steer shares only delivered inputs; child result retains origin; shell, re
   const a=await get("a"),b=await get("b"),c=await get("c");
   for(const x of [a,b,c]) {assert.doesNotMatch(x,/PRIVATE_FILE_CONTENT|HIDDEN_REASONING|internal prompt/);}
   assert.match(a,/原文/);assert.match(a,/改変後/);assert.match(a,/ONLY_A/);assert.doesNotMatch(b,/ONLY_A/);
-  assert.match(a,/SHARED/);assert.match(b,/SHARED/);assert.match(a,/# Result/);
+  assert.match(a,/SHARED/);assert.match(b,/SHARED/);assert.equal(a.match(/SHARED/g)?.length,1);
   assert.match(a,/CHILD_OUTPUT/);assert.match(a,/LATE_CHILD/);assert.doesNotMatch(b,/CHILD_OUTPUT|LATE_CHILD/);
   assert.doesNotMatch(a,/OLD_SHELL_OUTPUT|old command/);assert.doesNotMatch(c,/OLD_SHELL_OUTPUT|LATE_CHILD/);
   assert.equal(warnings.filter(w=>w==="journal-write-failed").length,0);
