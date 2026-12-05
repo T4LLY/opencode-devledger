@@ -1,6 +1,6 @@
 {
   "name": "opencode-devledger",
-  "version": "0.1.13",
+  "version": "0.1.14",
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
@@ -27,7 +27,7 @@
     "prepack": "npm run build"
   },
   "dependencies": {
-    "@t4lly/opencode-version-adapter": "file:../opencode-version-adapter"
+    "@t4lly/opencode-version-adapter": "0.5.4"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",

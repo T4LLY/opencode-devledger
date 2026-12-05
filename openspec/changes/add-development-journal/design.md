@@ -23,7 +23,7 @@ src/
   schema/          # 記録の型、ID
 ```
 
-`@t4lly/opencode-version-adapter` の公開パッケージルートと `createOpenCodeServerPlugin` を使用する。必須CapabilityはserverLifecycle、sessionInspection、hostEventDelivery、executionObservationのみ。Tool Catalog・VCS Diffや能動的な操作Capabilityは要求しない。OVA 0.5.4の汎用契約は変更しない。ローカル依存指定も変更しない。OpenCodeの直接API接続、内部DBへのアクセス、OVA内部importは禁止。コールバック内で元の観測値を変更せず、必要な観測を記録キューで処理する。記録エラーは本文を含まない警告とし、本体に伝播させない。終了時に新規受理を停止しキューをFlushする。
+`@t4lly/opencode-version-adapter` の公開パッケージルートと `createOpenCodeServerPlugin` を使用する。必須CapabilityはserverLifecycle、sessionInspection、hostEventDelivery、executionObservationのみ。Tool Catalog・VCS Diffや能動的な操作Capabilityは要求しない。OVA 0.5.4の汎用契約は変更しない。依存はnpmレジストリのOVA 0.5.4に固定し、ローカルパスには依存しない。OpenCodeの直接API接続、内部DBへのアクセス、OVA内部importは禁止。コールバック内で元の観測値を変更せず、必要な観測を記録キューで処理する。記録エラーは本文を含まない警告とし、本体に伝播させない。終了時に新規受理を停止しキューをFlushする。
 
 前段調査のOpenCode固定コミットは `fc31a485317970bcf6be7b431a9830aaef875731`。実機プローブによるイベントの構造・順序の確認はこの設計の根拠であるが、対応版のすべての挙動を保証しない。
 

@@ -1,10 +1,10 @@
 # opencode-devledger
 
-OpenCode 2.4.2向けのローカル開発会話記録プラグイン（0.1.13）。OVAの公開契約のみを利用し、記録用LLM・ツール・独自検索CLIを追加しない。
+OpenCode 2.4.2向けのローカル開発会話記録プラグイン（0.1.14）。OVAの公開契約のみを利用し、記録用LLM・ツール・独自検索CLIを追加しない。
 
 ## 開発・検証
 
-既存のOVA 0.5.4を利用する。ローカルOVAをビルドした後、必要な場合はDevLedgerで `npm install --save "file:../opencode-version-adapter"` を実行する（既存の依存指定はパッチで上書きしない）。`npm run ci` で型チェック・境界チェック・Build・Test・OpenSpec strict検証を一括実行する。OpenSpec CLIは別途必要。実機受け入れ検証の状況は [検証状況](docs/verification.md) を参照。
+npmレジストリで公開されているOVA 0.5.4を固定依存として利用する。隣接するOVAリポジトリは不要。0.1.14への移行時は `npm install --package-lock-only` でロックファイルを更新し、`npm ci` で依存を導入する。`npm run ci` で型チェック・境界チェック・Build・Test・OpenSpec strict検証を一括実行する。OpenSpec CLIは別途必要。実機受け入れ検証の状況は [検証状況](docs/verification.md) を参照。
 
 ## 履歴の利用
 
