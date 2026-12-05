@@ -7,7 +7,7 @@ import { obj, pick, str, questionTexts, answerTexts } from "../normalizer/values
 import { Journal } from "../storage/journal.js";
 import { resolveJournalRoot } from "../storage/project.js";
 import { Scope } from "./scope.js";
-import { callKey, createSession, executionOwners, union, type Owners, type SessionState, type CallState } from "./associations.js";
+import { callKey, createSession, executionOwners, union, type Owners, type SessionState, type CallState, type StepState } from "./associations.js";
 
 function agentName(value: unknown): string {
   const name = typeof value === "string" ? value.trim().replace(/[^\p{L}\p{N}_.:-]+/gu, "_") : "";
@@ -17,13 +17,14 @@ function speaker(s: SessionState, agent?: string): string {
   return s.parent && !s.fork ? agent ? `Subagent (${agentName(agent)})` : "Subagent" : "Assistant";
 }
 
+type ChildObservation = { event: HostEvent } | { observation: ExecutionObservation };
+
 export class Recorder {
   private sessions = new Map<string, SessionState>();
   private prompts = new Map<string, string>();
   private seen = new Set<string>();
   private pendingHooks = new Map<string, ExecutionObservation[]>();
-  private childrenWaiting = new Map<string, HostEvent[]>();
-  private childHooksWaiting = new Map<string, ExecutionObservation[]>();
+  private childrenWaiting = new Map<string, ChildObservation[]>();
   private projectState?: { root: string; journal: Journal };
   private scope: Scope;
   constructor(private readonly location: ObservationLocation, inspector: SessionInspector, private readonly warn: (code: string) => void) {
@@ -98,30 +99,39 @@ export class Recorder {
       if (e.type === "session.moved" && this.sessions.has(e.session)) {
         this.seen.add(e.id);
         const moved = this.sessions.get(e.session)!;
-        moved.invalidated = true; moved.delivered = []; moved.steps.clear(); moved.calls.clear();
+        this.invalidate(e.session, moved);
         this.warn("session-moved-attribution-unavailable");
         return;
       }
       // Location-less events are global too; require verified session ownership.
       if (e.location && !await this.scope.event(e.session, e.location)) return;
-      if (!e.location && !await this.scoped(e.session)) return;
+      // A located event establishes the directory, not whether this is a child.
+      // Inspect a previously unknown session before processing its first event.
+      if ((!e.location || (!this.sessions.has(e.session) && e.type !== "session.created")) && !await this.scoped(e.session)) return;
       this.seen.add(e.id);
     }
     const d = e.data, s = this.session(e.session), type = e.type;
-    if (!replay && typeof e.durable.seq === "number") {
-      if (s.lastSequence !== undefined && e.durable.seq < s.lastSequence && /^(session\.(inbox|execution|step\.started|moved|forked|created))/.test(type)) { this.warn("out-of-order-state-event"); return; }
-      s.lastSequence = Math.max(s.lastSequence ?? -1,e.durable.seq);
+    if (!replay && typeof e.durable.seq === "number" && Number.isFinite(e.durable.seq)) {
+      const aggregate = str(e.durable.aggregateID) ?? e.session;
+      const previous = s.lastSequences.get(aggregate);
+      if (previous !== undefined && e.durable.seq < previous && /^(session\.(inbox|execution|step\.started|moved|forked|created))/.test(type)) {
+        this.warn("out-of-order-state-event");
+        // Acceptance creates a record, not execution ownership. A late user
+        // acceptance must still be preserved, without replaying stale delivery.
+        if (type !== "session.inbox.enqueued" || obj(d.item).type !== "user") return;
+      }
+      s.lastSequences.set(aggregate, Math.max(previous ?? -1,e.durable.seq));
     }
     if (type === "session.created") { s.parent = str(d.parentID); return; }
     if (type === "session.forked") { s.fork = pick(d,["parentID","boundary"]); return; }
-    if (type === "session.moved") { s.invalidated = true; s.delivered = []; s.steps.clear(); s.calls.clear(); this.warn("session-moved-attribution-unavailable"); return; }
+    if (type === "session.moved") { this.invalidate(e.session, s); this.warn("session-moved-attribution-unavailable"); return; }
+    if (s.invalidated || s.childAmbiguous) return;
     if (type === "session.inbox.enqueued") { await this.accept(e,s); return; }
     if (s.parent && !s.childOwners && !s.fork) {
       // Child can emit events before its parent call's progress or terminal result arrives.
       const waiting = this.childrenWaiting.get(e.session) ?? [];
-      waiting.push(e); this.childrenWaiting.set(e.session,waiting); return;
+      waiting.push({ event: e }); this.childrenWaiting.set(e.session,waiting); return;
     }
-    if (s.invalidated || s.childAmbiguous) return;
     const inbox = str(d.inboxID), message = str(d.assistantMessageID), call = str(d.id);
     const owners = executionOwners(s);
     const step = message ? s.steps.get(message) : undefined;
@@ -160,7 +170,11 @@ export class Recorder {
       // Public text is recorded once; no separate final-response copy or statistics.
       await this.emit(e,step.owners,speaker(s,step.agent),[d.text]); return;
     }
-    if (type === "session.step.ended" || type === "session.step.failed") return;
+    if (type === "session.step.failed") {
+      if (step && message) await this.flushStep(e.session,s,message,step,e.created);
+      return;
+    }
+    if (type === "session.step.ended") return;
     if (type.startsWith("session.execution.")) {
       await this.flushPending(e.session,s,e.created);
       s.delivered = [];
@@ -212,23 +226,31 @@ export class Recorder {
     if (!texts.length) return;
     await this.write(c.owners,{id:`subagent:response:${key(c.session,c.message,call,digest(JSON.stringify(texts)))}`,at,speaker:`${agentName(c.agent)} → Assistant`,texts});
   }
+  private invalidate(id: string, state: SessionState) {
+    state.invalidated = true; state.delivered = []; state.steps.clear(); state.calls.clear();
+    state.questions.clear(); state.synthetic.clear();
+    this.childrenWaiting.delete(id);
+  }
   private async bindChild(id: string | undefined, parent: string, owners: Owners) {
     if (!id || !owners.length) return;
     let info; try { info = await this.scope.session(id); } catch { this.warn("subagent-origin-unverified"); return; }
     if (!info || info.parentID !== parent) { this.warn("subagent-origin-unverified"); return; }
-    const child = this.session(id); child.parent = parent;
+    const child = this.session(id);
+    if (child.invalidated) return;
+    child.parent = parent;
     const previous=child.childOwners??[];
     if (child.childAmbiguous || (previous.length && (union(previous,owners).length !== previous.length || previous.length !== owners.length))) {
       child.childAmbiguous = true;
-      this.childrenWaiting.delete(id); this.childHooksWaiting.delete(id);
+      this.childrenWaiting.delete(id);
       this.warn("subagent-origin-ambiguous");
       return;
     }
     child.childOwners = owners;
     const waiting = this.childrenWaiting.get(id) ?? []; this.childrenWaiting.delete(id);
-    for (const e of waiting) await this.host(e,true);
-    const hooks = this.childHooksWaiting.get(id) ?? []; this.childHooksWaiting.delete(id);
-    for (const o of hooks) await this.hook(o);
+    for (const item of waiting) {
+      if ("event" in item) await this.host(item.event,true);
+      else await this.hook(item.observation);
+    }
   }
   async hook(o: ExecutionObservation) {
     if (!conversationObservation(o)) return;
@@ -236,7 +258,7 @@ export class Recorder {
     if (!await this.scoped(o.sessionID)) return;
     const s = this.session(o.sessionID);
     if (s.invalidated || s.childAmbiguous) return;
-    if (s.parent && !s.childOwners && !s.fork) { const waiting=this.childHooksWaiting.get(o.sessionID)??[]; waiting.push(o); this.childHooksWaiting.set(o.sessionID,waiting); return; }
+    if (s.parent && !s.childOwners && !s.fork) { const waiting=this.childrenWaiting.get(o.sessionID)??[]; waiting.push({ observation: o }); this.childrenWaiting.set(o.sessionID,waiting); return; }
     if (o.kind === "model.resolve" || o.kind === "idle") return;
     const step=s.steps.get(o.messageID), ck=callKey(o.messageID,o.callID);
     let c=s.calls.get(ck);
@@ -252,20 +274,21 @@ export class Recorder {
       else await this.subagentResponse(c,o.callID,responseTexts(result.content ?? result.output),at);
     }
   }
-  private async flushPending(session: string, state: SessionState, at: number) {
-    for (const [message, step] of state.steps) {
-      for (const [ordinal, text] of step.pending) {
-        await this.write(step.owners,{ id:`partial:${key(session,message,String(ordinal))}`, at, speaker:`${speaker(state,step.agent)} (incomplete)`, texts:[text] });
-      }
-      step.pending.clear();
+  private async flushStep(session: string, state: SessionState, message: string, step: StepState, at: number) {
+    for (const [ordinal, text] of step.pending) {
+      await this.write(step.owners,{ id:`partial:${key(session,message,String(ordinal))}`, at, speaker:`${speaker(state,step.agent)} (incomplete)`, texts:[text] });
     }
+    step.pending.clear();
+  }
+  private async flushPending(session: string, state: SessionState, at: number) {
+    for (const [message, step] of state.steps) await this.flushStep(session,state,message,step,at);
   }
   async close() {
     for (const [session, state] of this.sessions) {
       if (state.invalidated || state.childAmbiguous) continue;
       await this.flushPending(session,state,Date.now());
     }
-    if(this.pendingHooks.size || this.childrenWaiting.size || this.childHooksWaiting.size) this.warn("unresolved-observations-at-shutdown");
-    this.pendingHooks.clear(); this.childrenWaiting.clear(); this.childHooksWaiting.clear(); this.prompts.clear();
+    if(this.pendingHooks.size || this.childrenWaiting.size) this.warn("unresolved-observations-at-shutdown");
+    this.pendingHooks.clear(); this.childrenWaiting.clear(); this.prompts.clear();
   }
 }
