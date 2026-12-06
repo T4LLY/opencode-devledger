@@ -1,6 +1,8 @@
 {
   "name": "opencode-devledger",
   "version": "0.1.14",
+  "description": "Local Markdown conversation journal for OpenCode coding agents.",
+  "license": "MIT",
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",

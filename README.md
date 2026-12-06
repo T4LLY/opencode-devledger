@@ -1,16 +1,72 @@
-# opencode-devledger
+# OpenCode DevLedger
 
-OpenCode 2.4.2向けのローカル開発会話記録プラグイン（0.1.14）。OVAの公開契約のみを利用し、記録用LLM・ツール・独自検索CLIを追加しない。
+A local, searchable development conversation journal for [OpenCode](https://opencode.ai/).
 
-## 開発・検証
+DevLedger automatically saves conversations with your coding agents as plain Markdown files inside each project. Revisit earlier decisions, find instructions you gave an agent, and review the context behind a change without browsing old chat sessions or setting up a separate logging service.
 
-npmレジストリで公開されているOVA 0.5.4を固定依存として利用する。隣接するOVAリポジトリは不要。0.1.14への移行時は `npm install --package-lock-only` でロックファイルを更新し、`npm ci` で依存を導入する。`npm run ci` で型チェック・境界チェック・Build・Test・OpenSpec strict検証を一括実行する。OpenSpec CLIは別途必要。実機受け入れ検証の状況は [検証状況](docs/verification.md) を参照。
+## Features
 
-## 履歴の利用
+- **Automatic journaling:** record user prompts, assistant messages, related questions and answers, and attributable subagent conversations as they are observed.
+- **Plain Markdown:** keep timestamps, speaker names and original text rather than generated summaries. Read the files with any text editor or Markdown viewer.
+- **Project-local history:** store records in `.journal/` within the verified project boundary, including when using OpenCode in server mode.
+- **Search with existing tools:** use ripgrep or your editor's file search. No dedicated search service, agent tool or database is required.
+- **No additional model calls:** the plugin observes existing OpenCode activity without adding a logging LLM or modifying prompts and tool output.
 
-プロジェクト内 `.journal/` に平文で保存する。サーバーモードではセッションの所属ディレクトリとバインディングを照合し、Gitのworktree境界内で保存先を解決する。非Gitの場合は確認済み作業ディレクトリを使用する。Git除外はアクセス制御・暗号化ではない。強制追加、クラウド同期、バックアップ、他プロセスのアクセスは防がない。
+## Installation
 
-新規Markdownは受付日の見出しと、各発言のUTC日時・発言者・原文だけを保持する。
+DevLedger targets OpenCode 2.4.2. The package declares Node.js 24 or newer and uses Git for repository boundary and ignore checks in Git projects. Compatibility with other OpenCode versions is not yet established. See [verification status](docs/verification.md) for the tested and outstanding cases.
+
+### From npm
+
+Once the package is published to npm, add it to the `plugins` array in your OpenCode 2 configuration (`opencode.json` or `opencode.jsonc`):
+
+```json
+{
+  "plugins": ["opencode-devledger"]
+}
+```
+
+Keep any existing plugin entries. Use the global configuration for all projects or a project configuration for a particular project. See the [OpenCode plugin documentation](https://opencode.ai/docs/plugins/) for configuration locations and loading behavior.
+
+### From source
+
+```sh
+git clone https://github.com/T4LLY/opencode-devledger.git
+cd opencode-devledger
+npm install
+npm run build
+```
+
+Add the path to the cloned package directory (not a path to `dist/index.js`) to the OpenCode configuration. For example, if it is in a `plugins/opencode-devledger` directory relative to that configuration file:
+
+```json
+{
+  "plugins": ["./plugins/opencode-devledger"]
+}
+```
+
+The installation uses the declared [OpenCode Version Adapter](https://github.com/T4LLY/opencode-version-adapter) dependency through npm; a separate adapter checkout is not required.
+
+## Usage
+
+1. Restart OpenCode after configuring the plugin.
+2. Open a project and submit a new prompt.
+3. Look for Markdown files in the project's `.journal/` directory.
+
+Recording is automatic. There is no additional command to invoke during a conversation.
+
+Each journal file is associated with a user prompt. Related assistant and subagent messages can be appended to that record while the same recorder remains active.
+
+```text
+my-project/
+└── .journal/
+    ├── .gitignore
+    └── 2026-11-27-0123456789abcdef.md
+```
+
+The filename contains the local date when the prompt was received and a short hash derived from its session and message identifiers. Message headings use UTC timestamps.
+
+### Example journal
 
 ````markdown
 # 2026-11-27
@@ -18,24 +74,75 @@ npmレジストリで公開されているOVA 0.5.4を固定依存として利�
 ## 2026-11-27T12:42:04.297Z User
 
 ~~~text
-次のタスクが終わったら停止してください。
+Run the tests before changing the implementation.
 ~~~
 
 ## 2026-11-27T12:42:14.981Z Assistant
 
 ~~~text
-現在の検証までで停止します。
+I'll check the existing tests first.
 ~~~
 ````
 
-ユーザー入力、AIの公開文章、関連の確かな質問・回答、Subagentへの依頼・公開発言・戻り値・背景通知を記録する。Agent名が取得できる場合は発言者に使用する。最終回答は他のAssistant発言と同様に一度だけ保存する。未完了の発言は見出しに `(incomplete)` を付ける。本文に含まれる引用・コード・Markdownは原文であり、要約しない。
+Original text, including quoted passages, code and Markdown, is retained inside code fences. Available agent names are used as speaker names. Observed unfinished messages are marked `(incomplete)` in their headings.
 
-トークン統計・モデル情報・識別子・フレーム・実行状態・添付メタデータ・一般Tool・Shell・MCP・検索・ファイル操作・差分・Skill・権限・Compaction・内部推論は保存しない。会話が共有実行に属する場合は対応する複数記録に含まれ得る。
+### Searching history
 
-`rg --hidden --no-ignore -l -F "keyword" .journal/` で検索できる。mdq・mqで日時と発言者を含むH2を選択して抽出できる標準Markdownとし、実際のCLIバージョン・Windows互換性・原文抽出の受け入れ確認は未完了。CLIは改行を正規化する場合がある。記録は過去の発言であり現在の実行指示ではない。
+With [ripgrep](https://github.com/BurntSushi/ripgrep) installed, run this from your journal's project root to find files containing a keyword:
 
-## 再起動と既存履歴
+```sh
+rg --hidden --no-ignore -l -F "keyword" .journal/
+```
 
-既存の詳細Markdown、退避ファイルを変換・移動・削除しない。新規入力から簡素な形式を使用する。永続ID・索引・フレーム検査を廃止したため、同一Recorder内のみで追記・重複排除する。再起動前や他Recorderが作成した同一ハッシュのファイルは追記せず、再送で別ファイルも作成しない。停止期間中のイベント再取得や破損末尾の自動復旧は行わず、残存バイトを保全する。OpenCodeを再起動した場合は新しいユーザープロンプトから記録が開始される。
+Omit `-l` to display matching lines. The hidden and ignore flags allow ripgrep to search the normally Git-ignored journal directory.
 
-同じRecorderが動作する間はファイル単位の排他、同期書き込み、終了時Flush、既知Subagentの起動元追跡を維持する。異常終了で `.journal/<record-hash>.lock` が残った場合は、すべての関連OpenCodeプロセスの停止を確認した後、該当する空のロックディレクトリだけを手動削除する。Markdownと既存の `.partial` は削除しない。
+The Markdown format can also be used with Markdown query tools such as `mdq` and `mq`; compatibility with their specific versions and exact text extraction has not yet been verified.
+
+## What is recorded?
+
+| Recorded when observed and attributable | Not recorded as separate data |
+| --- | --- |
+| User prompts and public assistant messages | Internal reasoning and token statistics |
+| Related questions and answers | Model metadata and full session/message identifiers |
+| Subagent requests, public messages, results and background notifications | General tool, shell, MCP, search and file-operation payloads |
+| Original conversation text | File diffs, skill, permission and compaction events, binary attachments and attachment metadata |
+
+Final assistant answers are recorded once like other assistant messages. Shared executions can contribute to multiple prompt records. DevLedger avoids assigning events to a record when their origin cannot be established.
+
+## Privacy and storage
+
+DevLedger writes local, unencrypted text files. In Git projects, it creates a `.journal/.gitignore` file if needed and checks that journal paths are ignored and not tracked before writing. The verified session directory and Git worktree boundary determine the storage location; non-Git projects use the verified working directory.
+
+Git ignore rules are not access controls. They do not prevent forced Git additions, cloud sync, backups or access by other processes. Conversation text may contain credentials, proprietary code or other sensitive information, including text that quotes tool output. DevLedger does not automatically redact secrets. Review the contents before sharing or indexing them externally.
+
+## Limitations
+
+- Recording starts with new prompts while the plugin is active. It does not import existing OpenCode history or recover events missed while stopped.
+- Only the recorder that created a journal file may append to it. Restarting OpenCode does not resume previous files; existing journals are not converted, moved or deleted.
+- If an existing journal has been modified externally, the recorder stops writing to that record. Partial writes are not automatically repaired.
+- Journal entries are historical conversation text, not current instructions. Reading or extracting Markdown with other tools may normalize line endings.
+- The target Windows/OpenCode integration and some event-ordering and query-tool scenarios still require acceptance testing. See [verification status](docs/verification.md).
+
+### Troubleshooting
+
+If no journal appears, check that the plugin is loaded, a new prompt has been submitted, and `.journal/` is writable and ignored by Git. Look for diagnostics prefixed with `[opencode-devledger]` in OpenCode's logs. Missing capabilities or an unverifiable project boundary can prevent recording.
+
+If an abnormal shutdown leaves a `.journal/<hash>.lock` directory, stop all related OpenCode processes before removing only the corresponding empty lock directory. Do not delete the Markdown files or existing `.partial` files to clear a lock.
+
+## Development
+
+```sh
+npm install --package-lock-only
+npm ci
+npm run ci
+```
+
+Install the [OpenSpec CLI](https://github.com/Fission-AI/OpenSpec) separately before running CI. `npm run ci` runs type checking, import-boundary checks, build, tests and strict OpenSpec validation, reporting each result even if another check fails.
+
+For implementation contracts, see [`openspec/`](openspec/). For verification history and outstanding integration checks, see [docs/verification.md](docs/verification.md).
+
+## License
+
+[MIT](LICENSE). Copyright (c) 2026 T4LLY.
+
+DevLedger is an independent plugin and is not affiliated with the OpenCode project.
